@@ -1,0 +1,482 @@
+# What does not change from one resume to the next.
+#
+# This file is the source of truth: the model may pick, reorder and rewrite what
+# is here, but it may not add anything that is not. That is what keeps a resume
+# from inventing a company, a period or a technology -- and it is checked, in
+# `app/domain/fidelity.py`, not merely requested in the prompt.
+#
+# Every text field takes one of two forms: a plain string, which serves any
+# language, or a `{pt, en, es}` map, in which case the requested language picks
+# the version. A missing translation falls back to English, then to whatever
+# exists.
+header:
+  name: Patrick Damasceno
+  title: Software Engineer | Generative AI
+  website: www.meetpatric.dev
+  linkedin: linkedin.com/in/patrick-damasceno
+  github: github.com/cspatric
+  phone: +55 31 98929-0301
+  email: patricsilva4cs@gmail.com
+skills:
+  Backend: PHP (Laravel), Python (FastAPI), Node.js (NestJS)
+  Frontend: React, Next.js, TypeScript
+  Architecture: REST APIs, GraphQL, DDD, Microservices, Multitenancy, Clean Architecture
+  Infrastructure & DevOps: Docker, AWS, CI/CD (Azure Pipelines, GitHub Actions), Traefik, Prometheus,
+    Grafana, Loki, OpenTelemetry
+  AI & Automation: LLMs & SLMs, RAG, embeddings, fine-tuning, web scraping, asynchronous jobs, n8n
+  Databases: PostgreSQL (and pgvector), MySQL, SQLite, Redis, MinIO (S3)
+languages:
+  pt:
+  - 'Português: Nativo'
+  - 'Inglês: B2'
+  en:
+  - 'Portuguese: Native'
+  - 'English: B2'
+  es:
+  - 'Portugués: Nativo'
+  - 'Inglés: B2'
+experience:
+- title:
+    pt: Engenheiro de Software Back-End
+    en: Back-End Software Engineer
+    es: Ingeniero de Software Back-End
+  organization:
+    pt: IGMA
+    en: IGMA
+    es: IGMA
+  period:
+    pt: mar 2025 – atual
+    en: Mar 2025 – Present
+    es: mar 2025 – actual
+  description:
+    pt: Desenvolvimento back-end no app Pacaembu Mercado Livre (Node.js, DDD) e no sistema de reembolsos
+      Zag (Python). Experiência com Scrum, ClickUp, correção de bugs, frontend eventual (React/React Native)
+      e desmembramento de tarefas.
+    en: Back-end development in the Pacaembu Mercado Livre app (Node.js, DDD) and the Zag reimbursement
+      system (Python). Experience with Scrum, ClickUp, bug fixes, occasional frontend (React/React Native),
+      and task breakdown.
+    es: Desarrollo back-end en la app Pacaembu Mercado Libre (Node.js, DDD) y en el sistema de reembolsos
+      Zag (Python). Experiencia con Scrum, ClickUp, corrección de bugs, frontend ocasional (React/React
+      Native) y descomposición de tareas.
+  tags:
+  - Node.js
+  - DDD
+  - Python
+  - React Native
+- title:
+    pt: Engenheiro de Software Front-End
+    en: Front-End Software Engineer
+    es: Ingeniero de Software Front-End
+  organization:
+    pt: Worda
+    en: Worda
+    es: Worda
+  period:
+    pt: dez 2024 – atual
+    en: Dec 2024 – Present
+    es: dic 2024 – actual
+  description:
+    pt: Desenvolvimento de ferramentas de frontend para a Worda, parceira da Nissan e Volkswagen no Mercado
+      Livre. Foco em frontend, infraestrutura de serviços e tratamento de dados.
+    en: Frontend tools development for Worda, a partner of Nissan and Volkswagen on Mercado Livre. Focus
+      on frontend, service infrastructure, and data handling.
+    es: Desarrollo de herramientas frontend para Worda, socia de Nissan y Volkswagen en Mercado Libre.
+      Enfoque en frontend, infraestructura de servicios y manejo de datos.
+  tags:
+  - React
+  - Infrastructure
+  - Data Handling
+- title:
+    pt: Engenheiro de Software Full-Stack (Júnior)
+    en: Full-Stack Software Engineer (Junior)
+    es: Ingeniero de Software Full-Stack (Junior)
+  organization:
+    pt: Seuddin
+    en: Seuddin
+    es: Seuddin
+  period:
+    pt: nov 2024 – fev 2025
+    en: Nov 2024 – Feb 2025
+    es: nov 2024 – feb 2025
+  description:
+    pt: Desenvolvimento de dashboards e sistemas corporativos em Laravel e PostgreSQL. Soluções contábeis
+      em AWS e otimização de processos internos com tecnologias modernas.
+    en: Development of corporate dashboards and systems in Laravel and PostgreSQL. Accounting solutions
+      on AWS and optimization of internal processes with modern technologies.
+    es: Desarrollo de paneles y sistemas corporativos en Laravel y PostgreSQL. Soluciones contables en
+      AWS y optimización de procesos internos con tecnologías modernas.
+  tags:
+  - Laravel
+  - PostgreSQL
+  - AWS
+- title:
+    pt: Estagiário Técnico
+    en: Technical Intern
+    es: Practicante Técnico
+  organization:
+    pt: Playlist Software Solution
+    en: Playlist Software Solution
+    es: Playlist Software Solution
+  period:
+    pt: mar 2024 – fev 2025
+    en: Mar 2024 – Feb 2025
+    es: mar 2024 – feb 2025
+  description:
+    pt: Atendimento ao cliente para instalação e manutenção de aplicações legadas em Windows. Experiência
+      com C++, XML e ferramentas de suporte a aplicativos desktop.
+    en: Customer support for installation and maintenance of legacy Windows applications. Experience with
+      C++, XML, and desktop application support tools.
+    es: Atención al cliente para instalación y mantenimiento de aplicaciones heredadas en Windows. Experiencia
+      con C++, XML y herramientas de soporte para aplicaciones de escritorio.
+  tags:
+  - C++
+  - XML
+  - Desktop
+education:
+- title:
+    pt: Bacharelado em Engenharia de Software
+    en: Bachelor’s in Software Engineering
+    es: Licenciatura en Ingeniería de Software
+  organization:
+    pt: Unileste - Centro Universitário Católico
+    en: Unileste - Catholic University Center
+    es: Unileste - Centro Universitario Católico
+  period:
+    pt: jan 2024 – atual
+    en: Jan 2024 – Present
+    es: ene 2024 – actual
+  description:
+    pt: Foco em desenvolvimento de sistemas web, bancos de dados e arquitetura de sistemas.
+    en: Focus on web systems development, databases, and systems architecture.
+    es: Enfoque en desarrollo de sistemas web, bases de datos y arquitectura de sistemas.
+  tags:
+  - Web Systems
+  - Databases
+  - Architecture
+- title:
+    pt: Técnico em Desenvolvimento de Sistemas
+    en: Technical Degree in Systems Development
+    es: Técnico en Desarrollo de Sistemas
+  organization:
+    pt: Senac
+    en: Senac
+    es: Senac
+  period:
+    pt: jul 2022 – jul 2024
+    en: Jul 2022 – Jul 2024
+    es: jul 2022 – jul 2024
+  description:
+    pt: PHP, Laravel, JavaScript, integração com banco de dados, POO, metodologias ágeis e controle de
+      versão.
+    en: PHP, Laravel, JavaScript, database integration, OOP, agile methodologies, and version control.
+    es: PHP, Laravel, JavaScript, integración con base de datos, POO, metodologías ágiles y control de
+      versiones.
+  tags:
+  - PHP
+  - Laravel
+  - Agile
+  - Git
+certificates:
+- title:
+    pt: Meta Front-End Developer
+    en: Meta Front-End Developer
+    es: Meta Front-End Developer
+  organization:
+    pt: Meta
+    en: Meta
+    es: Meta
+  period:
+    pt: '2025'
+    en: '2025'
+    es: '2025'
+  description:
+    pt: Introdução a frontend, programação em JavaScript, HTML/CSS avançados, React básico e princípios
+      de UX/UI.
+    en: Introduction to frontend, JavaScript programming, advanced HTML/CSS, basic React, and UX/UI principles.
+    es: Introducción al frontend, programación en JavaScript, HTML/CSS avanzados, React básico y principios
+      de UX/UI.
+  tags:
+  - React
+  - JS
+  - UX/UI
+- title:
+    pt: Meta Back-End Developer
+    en: Meta Back-End Developer
+    es: Meta Back-End Developer
+  organization:
+    pt: Meta
+    en: Meta
+    es: Meta
+  period:
+    pt: '2025'
+    en: '2025'
+    es: '2025'
+  description:
+    pt: Introdução a backend, programação em Python, controle de versão, Django, APIs e fundamentos de
+      IA.
+    en: Introduction to backend, Python programming, version control, Django, APIs, and AI fundamentals.
+    es: Introducción al backend, programación en Python, control de versiones, Django, APIs y fundamentos
+      de IA.
+  tags:
+  - Python
+  - Django
+  - APIs
+  - AI
+projects:
+- title:
+    pt: 'ProfPlan: Planos de Estudo com IA em Monólito Modular, RAG e Orquestração Multi-modelo (FastAPI
+      + React 19)'
+    en: 'ProfPlan: AI Study Plans on a Modular Monolith, with RAG and Multi-model Orchestration (FastAPI
+      + React 19)'
+    es: 'ProfPlan: Planes de Estudio con IA en Monolito Modular, RAG y Orquestación Multi-modelo (FastAPI
+      + React 19)'
+  description:
+    pt: Sistema que transforma o material do próprio professor em um plano de estudos de um semestre inteiro.
+      Monólito modular em Python 3.12 e FastAPI com 13 módulos em quatro camadas, RAG sobre pgvector com
+      busca híbrida combinada por RRF, um gateway único de IA com dois tiers de modelo pelo Amazon Bedrock
+      e piso local em Ollama, observabilidade completa com Prometheus, Loki, Tempo e Grafana, escala medida
+      em 2,45 milhões de requisições e um frontend React 19 cujo contrato de API é um tipo implementado
+      duas vezes.
+    en: A system that turns a teacher's own material into a full semester plan. Modular monolith in Python
+      3.12 and FastAPI with 13 modules across four layers, RAG on pgvector with hybrid search fused by
+      RRF, a single AI gateway with two model tiers over Amazon Bedrock and a local Ollama floor, full
+      observability with Prometheus, Loki, Tempo and Grafana, scale measured across 2.45M requests, and
+      a React 19 frontend whose API contract is a type implemented twice.
+    es: Sistema que convierte el material del propio profesor en un plan de estudios de un semestre entero.
+      Monolito modular en Python 3.12 y FastAPI con 13 módulos en cuatro capas, RAG sobre pgvector con
+      búsqueda híbrida combinada por RRF, un gateway único de IA con dos tiers de modelo vía Amazon Bedrock
+      y piso local en Ollama, observabilidad completa con Prometheus, Loki, Tempo y Grafana, escala medida
+      en 2,45 millones de peticiones y un frontend React 19 cuyo contrato de API es un tipo implementado
+      dos veces.
+  technologies:
+  - Python 3.12
+  - FastAPI
+  - Starlette
+  - Uvicorn
+  - Pydantic 2
+  - SQLAlchemy 2.0
+  - Alembic
+  - PostgreSQL
+  - pgvector
+  - PgBouncer
+  - Redis
+  - Celery
+  - Flower
+  - MinIO
+  - WeasyPrint
+  - Argon2id
+  - Ollama
+  - bge-m3
+  - llama3.2
+  - Amazon Bedrock
+  - Claude Haiku 4.5
+  - Amazon Nova Lite
+  - gpt-oss
+  - Traefik
+  - Docker
+  - Docker Compose
+  - Terraform
+  - Amazon EC2
+  - Amazon RDS
+  - Amazon S3
+  - AWS SSM
+  - Nginx
+  - Resend
+  - Prometheus
+  - Alertmanager
+  - Grafana
+  - Loki
+  - Promtail
+  - OpenTelemetry
+  - Tempo
+  - Node Exporter
+  - Ruff
+  - Pytest
+  - Locust
+  - GitHub Actions
+  - pre-commit
+  - Dependabot
+  - pip-audit
+  - gitleaks
+  - React 19
+  - TypeScript
+  - Vite
+  - Tailwind CSS
+  - React Router
+  - Vitest
+  - Playwright
+  date: Aug 2026
+  link: https://github.com/cspatric/Python-ProfPlan
+- title:
+    pt: Schedy – Sistema de Agendamento Multi-tenant para Salões, Barbearias e Estúdios (Laravel + React)
+    en: Schedy – Multi-tenant Scheduling System for Salons, Barbershops, and Studios (Laravel + React)
+    es: Schedy – Sistema de Citas Multi-tenant para Salones, Barberías y Estudios (Laravel + React)
+  description:
+    pt: Uma plataforma completa de gestão e agendamento para o setor de beleza. Backend desenvolvido com
+      Laravel 12 (PHP) e Inertia.js, frontend em React + TypeScript + TailwindCSS, com suporte completo
+      a multi-tenant via domínio/slug. Inclui módulos para serviços, profissionais, clientes, pacotes,
+      sinergias, relatórios e paletas de cores personalizáveis. Integra lembretes, notificações e fluxos
+      de pagamento/agendamento, com foco em automação e autonomia do cliente.
+    en: A complete management and scheduling platform for the beauty industry. Backend built with Laravel
+      12 (PHP) and Inertia.js, frontend in React + TypeScript + TailwindCSS, and full multi-tenant support
+      via domain/slug. Includes modules for services, professionals, clients, packages, synergies, reports,
+      and customizable color palettes. Integrates reminders, notifications, and payment/booking flows,
+      focusing on automation and client autonomy.
+    es: Una plataforma completa de gestión y programación para la industria de la belleza. Backend desarrollado
+      con Laravel 12 (PHP) e Inertia.js, frontend en React + TypeScript + TailwindCSS, con soporte completo
+      para multi-tenant mediante dominio/slug. Incluye módulos para servicios, profesionales, clientes,
+      paquetes, sinergias, informes y paletas de colores personalizables. Integra recordatorios, notificaciones
+      y flujos de pago/reserva, enfocándose en la automatización y la autonomía del cliente.
+  technologies:
+  - Laravel 12
+  - PHP 8.3
+  - Inertia.js
+  - React
+  - TypeScript
+  - Vite
+  - Tailwind CSS
+  - MySQL / SQLite
+  - Redis (cache/queue)
+  - Nginx
+  - Docker (dev)
+  - AWS Lightsail/EC2
+  date: Oct 2025
+  link: ''
+- title:
+    pt: Hvar – Monitor de Ataques Russos em Tempo Real
+    en: Hvar – Real Time Russian Attacks Monitor
+    es: Hvar – Monitor de Ataques Rusos en Tiempo Real
+  description:
+    pt: 'Aplicação full-stack que rastreia, filtra e publica alertas de guerra em "quase tempo real" a
+      partir de canais públicos (ex.: Telegram Web). Pipeline automatizado com Playwright, FastAPI, IA
+      (Gemini) para síntese e geolocalização aproximada, banco de dados SQLite e frontend em React/Tailwind.
+      Dois trabalhos CRON orquestram a coleta e a geração de alertas sem intervenção humana.'
+    en: Full-stack application that tracks, filters, and publishes war alerts in "near real-time" from
+      public channels (e.g., Telegram Web). Automated pipeline with Playwright, FastAPI, AI (Gemini) for
+      synthesis and approximate geolocation, SQLite database, and React/Tailwind frontend. Two CRON jobs
+      orchestrate collection and alert generation without human intervention.
+    es: Aplicación full-stack que rastrea, filtra y publica alertas de guerra en "casi tiempo real" desde
+      canales públicos (por ejemplo, Telegram Web). Pipeline automatizado con Playwright, FastAPI, IA
+      (Gemini) para síntesis y geolocalización aproximada, base de datos SQLite y frontend en React/Tailwind.
+      Dos tareas CRON orquestan la recopilación y generación de alertas sin intervención humana.
+  technologies:
+  - Python
+  - FastAPI
+  - Uvicorn
+  - Playwright
+  - Requests
+  - python-dotenv
+  - python-dateutil
+  - SQLite
+  - CRON
+  - React
+  - Vite
+  - Tailwind CSS
+  - JavaScript
+  - Axios
+  - Gemini API
+  - Nginx
+  date: Aug 2025
+  link: ''
+- title:
+    pt: Gestão de Amostras – Python + React 19 com Integração ERP, Auditoria e CI/CD (Python + TypeScript)
+    en: Sample Management System – Python + React 19 with ERP Integration, Audit and CI/CD (Python + TypeScript)
+    es: Sistema de Gestión de Muestras – Python + React 19 con Integración ERP, Auditoría y CI/CD (Python
+      + TypeScript)
+  description:
+    pt: Sistema completo de gestão de amostras para uma empresa farmacêutica, desenvolvido em dois sprints
+      com documentação completa, prototipagem no Figma e deploy em produção. Construído com Python 3.12
+      + FastAPI + SQLAlchemy 2.0 no backend e React 19 + TypeScript 5.9 + Vite 7 no frontend, com integração
+      assíncrona ao ERP MEGA via httpx, sistema de auditoria em duas camadas, performance validada com
+      benchmark de 2.000 req/s e pipeline completo de CI/CD com Azure Pipelines e Amazon ECR.
+    en: A complete sample management system for a pharmaceutical company, developed across two sprints
+      with full documentation, Figma prototyping, and production deployment. Built with Python 3.12 +
+      FastAPI + SQLAlchemy 2.0 on the backend and React 19 + TypeScript 5.9 + Vite 7 on the frontend,
+      with async ERP MEGA integration via httpx, a two-layer audit system, benchmark-validated performance
+      at 2,000 req/s, and a full CI/CD pipeline with Azure Pipelines and Amazon ECR.
+    es: Sistema completo de gestión de muestras para una empresa farmacéutica, desarrollado en dos sprints
+      con documentación completa, prototipado en Figma y deploy en producción. Construido con Python 3.12
+      + FastAPI + SQLAlchemy 2.0 en el backend y React 19 + TypeScript 5.9 + Vite 7 en el frontend, con
+      integración asíncrona al ERP MEGA vía httpx, sistema de auditoría en dos capas, rendimiento validado
+      con benchmark de 2.000 req/s y pipeline completo de CI/CD con Azure Pipelines y Amazon ECR.
+  technologies:
+  - Python 3.12
+  - FastAPI
+  - Uvicorn
+  - SQLAlchemy 2.0
+  - Alembic
+  - PyMySQL
+  - Pydantic 2
+  - pydantic-settings
+  - python-dotenv
+  - email-validator
+  - passlib/bcrypt
+  - PyJWT
+  - google-auth
+  - httpx
+  - openpyxl
+  - pytest
+  - pytest-mock
+  - React 19
+  - TypeScript 5.9
+  - Vite 7
+  - '@vitejs/plugin-react'
+  - React Router DOM 7
+  - Axios
+  - '@react-oauth/google'
+  - jose
+  - jwt-decode
+  - react-icons
+  - Tailwind CSS 4
+  - ESLint 9
+  - Prettier 3
+  - MySQL 8.0
+  - Docker
+  - docker-compose
+  - Azure Pipelines
+  - Amazon ECR
+  - Amazon EC2
+  - Amazon RDS
+  date: Jun 2025
+  link: ''
+- title:
+    pt: Gestão de Vale-Transporte – RPA + ML para Cartões de Transporte Público (Laravel + Python)
+    en: Transit Pass Management System – RPA + ML for Public Transport Cards (Laravel + Python)
+    es: Sistema de Gestión de Pase de Transporte – RPA + ML para Tarjetas de Transporte Público (Laravel
+      + Python)
+  description:
+    pt: Sistema que automatiza completamente a gestão de vale-transporte de ~400 funcionários em duas
+      operadoras de transporte público em Minas Gerais. Construído com Laravel 13 + React 19 via Inertia.js,
+      um microserviço de scraping em Python/FastAPI usando Playwright e um solver de CAPTCHA com ML próprio
+      (CharacterCNN + PyTorch), filas assíncronas com Redis e infraestrutura na AWS EC2 + RDS em Docker
+      multi-stage.
+    en: A system that fully automates the management of transit cards for ~400 employees across two public
+      transport operators in Minas Gerais, Brazil. Built with Laravel 13 + React 19 via Inertia.js, a
+      Python/FastAPI scraping microservice using Playwright and a custom ML CAPTCHA solver (CharacterCNN
+      + PyTorch), async queues with Redis, and infrastructure on AWS EC2 + RDS inside a multi-stage Docker
+      setup.
+    es: Sistema que automatiza por completo la gestión de pases de transporte de ~400 empleados en dos
+      operadoras de transporte público en Minas Gerais, Brasil. Desarrollado con Laravel 13 + React 19
+      vía Inertia.js, un microservicio de scraping en Python/FastAPI con Playwright y un solver de CAPTCHA
+      con ML propio (CharacterCNN + PyTorch), colas asíncronas con Redis e infraestructura en AWS EC2
+      + RDS con Docker multi-stage.
+  technologies:
+  - Laravel 13
+  - PHP 8.3
+  - React 19
+  - TypeScript
+  - Inertia.js
+  - Tailwind CSS 4.0
+  - Radix UI
+  - Python 3
+  - FastAPI
+  - Playwright
+  - PyTorch
+  - MySQL 8
+  - Redis 7
+  - Docker
+  - AWS EC2
+  - AWS RDS
+  - Nginx
+  date: Apr 2025
+  link: ''

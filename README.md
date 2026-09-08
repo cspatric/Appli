@@ -19,10 +19,15 @@ the box, any other issuer by configuration.
 ## How one generation runs
 
 ```
-posting  ->  LlmContentSelector   prompt + provider chain (claude -> nova -> gemini)
-                                  shape enforced by JSON Schema, not asked for in prose
+posting  ->  GraphContentSelector   a LangGraph state machine:
+                 retrieve  ->  embed the posting, rank the profile against it
+                 select    ->  provider chain (claude -> nova -> gemini),
+                               shape enforced by JSON Schema, not asked for in prose
+                 verify    ->  every name, period and technology vs. the profile
+                    ^  |
+                    +--+   invented something -> the findings go back into the
+                           prompt, naming them, and the model answers again (once)
          ->  ResumeContent        what goes in, in what order, in what words
-         ->  ProfileFidelityChecker  every name, period and technology vs. the profile
          ->  LatexRenderer        Jinja -> .tex
          ->  LatexCompiler        pdflatex/tectonic -> PDF
 ```
@@ -30,6 +35,108 @@ posting  ->  LlmContentSelector   prompt + provider chain (claude -> nova -> gem
 `GenerateResume` is the use case that knows that order and nothing about how any
 step works. Every collaborator sits behind a port, which is why the same use case
 runs behind the web page, the MCP server and the evaluation suite.
+
+**The cycle is what the graph is for.** The fidelity check already caught
+inventions and all it could do was record them on the finished resume for a
+human to notice. It is now an edge: a rejected answer goes back with its own
+inventions quoted at it. On the first real generation after it was wired, attempt
+one invented two technologies and attempt two came back clean — a resume that
+would have shipped with two findings on it shipped with none.
+
+`GenerateResume` still has its two idempotent halves, and the graph lives
+entirely inside the first. That boundary is load-bearing: it is what lets Celery
+redeliver a task without buying the same model call twice.
+
+## Retrieval
+
+The whole profile used to go into every prompt. It now goes in **ranked against
+the posting**, and above a surplus, trimmed to what matched.
+
+| | |
+|---|---|
+| Vectors | **Pinecone** serverless, one namespace per account. `PINECONE_INDEX=memory` keeps them in-process instead |
+| Embeddings | **Bedrock**, `cohere.embed-multilingual-v3` with `amazon.titan-embed-text-v2:0` behind it — the same bearer key as the chat models, over `InvokeModel` rather than `Converse` |
+| Orchestration | **LangGraph**, four nodes and one cycle |
+
+Three decisions worth the words:
+
+**Multilingual embeddings, and one index.** The profile is stored in three
+languages and a posting arrives in whichever one the company wrote it in, so the
+index and the query are routinely in *different* languages. Chunks are built from
+the English rendering only, and a Portuguese posting still matches them —
+measured at 0.487 against a relevant English record and 0.352 against an
+irrelevant one. An English-first model would have needed an index per language.
+
+**A match is an id, never text.** Retrieval hands back ids; the selector filters
+the material it already loaded. So retrieval cannot paraphrase a company name on
+the way through, and the fidelity check still compares against the untouched
+profile.
+
+**Reordering and trimming have different rules.** Reordering is lossless, so it
+always happens. Trimming drops records, so it only happens above a floor and
+never below it: a profile with four jobs keeps all four, because a retrieval
+that returned two would be deciding on a similarity score that the other two do
+not exist. A profile with thirty comes down to a considered handful, and that is
+where the prompt stops growing with the profile.
+
+Without a Pinecone key the vectors stay in this process; without a Bedrock key
+there is no retrieval at all and the whole profile goes into the prompt, which is
+what happened before any of it existed. It is an optimisation, and it is wired so
+that an embedding endpoint having a bad minute cannot fail a generation somebody
+paid a credit for.
+
+## Observability
+
+```
+docker compose up -d postgres prometheus tempo grafana
+```
+
+Grafana on **:3000**, no login, three dashboards provisioned from files in
+[`observability/`](observability/) — a dashboard is a diff in a pull request
+here, not something somebody clicked together.
+
+| | |
+|---|---|
+| **Requests & models** | Rates, error rate, latency percentiles per route, model latency by provider, and the retry rate of the selection graph |
+| **Traces** | One request span by span, with TraceQL. `{name="resume.select" && span.graph.attempts > 1}` finds the generations the fidelity check rejected |
+| **Billing & profit** | Cost per model, cost per account, revenue against cost, and margin — read from Postgres |
+
+### Three stores, because the questions are three shapes
+
+**The bill is not in Prometheus, and that is the decision worth defending.**
+Prometheus is a sampling time-series database: its labels have a cardinality
+budget, so a series per customer is how you kill it at exactly the moment there
+are enough customers for the bill to matter — and a missed scrape is a number
+that is gone. That is the right trade for "requests per second" and unacceptable
+for "what do we charge this account". So the bill is rows in Postgres, Grafana
+reads it over the SQL datasource, and the Prometheus metrics carry no `owner`
+label anywhere.
+
+**Tokens are stored; money is not.** `model_calls` holds the token counts and
+`model_prices` holds the published rates, seeded and editable. Cost is a join.
+Storing dollars would freeze last month's rate into last month's rows, and two
+of these rates moved this year — a correction is one `UPDATE` and every figure
+on the dashboard follows, including the historical ones.
+
+**Traces are kept for two days.** They are diagnostic: they answer "why was that
+request slow" within hours of it being slow. The bill has to survive; a trace
+does not.
+
+### What it found immediately
+
+A generation takes about 17 seconds, and the trace says where: **14 of them are
+one Bedrock call**, 1.8s is the profile being embedded at boot, 0.9s is the
+posting being embedded, and the fidelity check is 3 milliseconds. Nothing else
+is close, which rules out a whole category of guesses.
+
+And the cost per resume came out at **6.6 cents of BRL** against the 28 the plan
+catalogue was priced against — the estimate was 4.3× too pessimistic, so every
+margin in `plans.py` is better than it claims. The constant is left alone
+deliberately; see the note on it for why.
+
+Two things it also exposed, which are in the code as comments rather than as
+claims of perfection: `/api/profile` runs seven queries, one per section, and
+the profile is re-embedded on every boot of every process.
 
 ## Running it
 
@@ -81,7 +188,7 @@ app/
 │   ├── auth/            OIDC providers (discovery, PKCE, JWKS) and their registry
 │   ├── llm/             Provider chain, Bedrock, Gemini, tolerant JSON parsing
 │   ├── latex/           Escaping, compiler discovery, rendering, compilation
-│   ├── persistence/     SQLite repository and sign-in state
+│   ├── persistence/     Postgres stores: profile, resumes, credits, sign-in state
 │   ├── profile/         The YAML profile
 │   ├── queue/           Thread pool in front of the use case
 │   └── rate_limit.py    Per-IP hourly ceiling
@@ -246,7 +353,7 @@ OIDC_MICROSOFT_CLIENT_SECRET=...
 ```
 browser              app                          provider
    │  GET /auth/login/google
-   │ ─────────────────►   attempt (state, nonce, PKCE verifier) -> SQLite, 10 min
+   │ ─────────────────►   attempt (state, nonce, PKCE verifier) -> Postgres, 10 min
    │  302 to the provider
    │ ────────────────────────────────────────►    the person signs in and consents
    │  GET /auth/callback/google?code=…&state=…
@@ -261,9 +368,9 @@ browser              app                          provider
 ### What actually protects it
 
 **The state is server side and single use.** A value that is only echoed back
-proves nothing. This one has to be found in SQLite, and it is consumed with a
+proves nothing. This one has to be found in Postgres, and it is consumed with a
 `DELETE` whose row count says whether it was there — two callbacks racing on the
-same state cannot both win. SQLite rather than memory because under gunicorn the
+same state cannot both win. The database rather than memory because under gunicorn the
 authorization request and the callback can land on different workers.
 
 **PKCE.** The authorization request publishes the SHA-256 of a secret; the token
@@ -369,7 +476,7 @@ measurement and not a test.
 | Layer | What it covers |
 | --- | --- |
 | `tests/unit/` (106) | Pure rules: the fidelity check, LaTeX escaping, the tolerant parser, the provider chain, the repository, the use cases with every collaborator stubbed |
-| `tests/integration/` (79) | Real routes, real SQLite, real Jinja, real pdflatex, and a **real OIDC provider** on localhost |
+| `tests/integration/` | Real routes, a real Postgres schema per test, real Jinja, real pdflatex, and a **real OIDC provider** on localhost |
 | `tests/benchmark/` (8) | What each part costs, with the model taken out of the picture |
 
 The OIDC tests are worth a note: `tests/oidc_provider.py` is an actual HTTP
@@ -527,11 +634,14 @@ afterwards logged *"already has content; not calling a model again"* and made no
 second model call. A permanent failure landed in `resume.dead` as
 `{"resume_id": 1, "task": "resume.compile", "attempts": 1, "error": "..."}`.
 
-### What this pulls in next
+### What this pulled in
 
-The worker writes the database the API reads. SQLite over a shared volume is
-where that starts to strain — Postgres is the honest next step, and it is not in
-yet.
+The worker writes the database the API reads, and SQLite over a shared volume is
+where that started to strain: it serialises at the file, so the arrangement
+needed WAL and a busy timeout to stop answering `database is locked` in the
+middle of a generation. That is now **Postgres 18**, which locks the row, and the
+credit ledger's `BEGIN IMMEDIATE` — a write lock on the whole database, taken to
+stop one account overdrawing — is an advisory lock on the account instead.
 
 ## The frontend
 

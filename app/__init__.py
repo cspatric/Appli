@@ -27,6 +27,8 @@ from flask import Flask
 
 from .application.container import STATIC_FOLDER, TEMPLATE_FOLDER, Services, build_services
 from .config import Settings
+from .infrastructure.telemetry.metrics import install_metrics
+from .infrastructure.telemetry.tracing import install_tracing
 from .presentation.http.errors import install_error_handlers
 from .presentation.http.hardening import install_hardening
 
@@ -53,8 +55,25 @@ def create_app(settings: Settings | None = None) -> Flask:
         static_folder=str(STATIC_FOLDER),
     )
 
+    # Tracing goes first, and the order is not cosmetic. The psycopg
+    # instrumentation patches the connection class, so a connection built before
+    # it runs is a connection that never reports a span -- and the pool opens
+    # its first one inside `build_services`. Installed afterwards, the traces
+    # came out with the model call and the HTTP round trips in them and not one
+    # database query, which is exactly the half you want when a request is slow
+    # for a reason that is not the model.
+    settings = settings or Settings()
+    install_tracing(settings)
+
     services = build_services(settings)
     app.extensions['resume_services'] = services
+
+    # The Flask half separately, before the routes are registered, so its spans
+    # are named after the endpoint rather than after the raw path.
+    install_tracing(services.settings, app)
+
+    if services.settings.metrics_enabled:
+        install_metrics(app)
 
     _configure_session(app, services.settings)
     install_hardening(app, services.settings)

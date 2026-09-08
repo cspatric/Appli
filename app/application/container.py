@@ -39,9 +39,12 @@ from ..infrastructure.persistence.postgres_login_store import PostgresLoginAttem
 from ..infrastructure.persistence.postgres_profile import PostgresProfileRepository
 from ..infrastructure.persistence.postgres_purchases import PostgresPurchases
 from ..infrastructure.persistence.postgres_repository import PostgresResumeRepository
+from ..infrastructure.persistence.postgres_usage import PostgresUsageLedger
+from ..infrastructure.persistence.prices import seed_prices
 from ..infrastructure.profile.seed import seed_from_yaml
 from ..infrastructure.queue.thread_queue import ThreadGenerationQueue
 from ..infrastructure.rate_limit import InMemoryRateLimiter
+from ..infrastructure.telemetry.recording_usage import RecordingUsageLedger
 from ..infrastructure.vectors.factory import build_vector_store
 from .billing import LOCAL_OWNER, Billing
 from .checkout import CheckoutService
@@ -117,6 +120,12 @@ def build_services(settings: Settings | None = None) -> Services:
     # failure instead of a 500 on the first request.
     database = Database(settings.database_url)
     database.start()
+    seed_prices(database)
+
+    # Wrapped, so one recorded call reaches both the ledger that a bill is made
+    # of and the counters that an alert is made of. See `metrics.py` for why
+    # those are two different stores and not one.
+    usage = RecordingUsageLedger(PostgresUsageLedger(database))
 
     profile = PostgresProfileRepository(database)
 
@@ -135,6 +144,7 @@ def build_services(settings: Settings | None = None) -> Services:
         profile=profile,
         embedder=embedder,
         store=build_vector_store(settings, embedder.dimensions),
+        usage=usage,
         top_k=settings.retrieval_top_k,
     )
 
@@ -149,6 +159,7 @@ def build_services(settings: Settings | None = None) -> Services:
         chain=build_provider_chain(settings),
         fidelity=ProfileFidelityChecker(profile),
         retrieval=retrieval,
+        usage=usage,
     )
     sign_in = SignIn(
         providers=build_identity_providers(settings),

@@ -1,0 +1,827 @@
+{
+  "uid": "appli-billing",
+  "title": "Appli \u2014 Billing & profit",
+  "description": "What the models cost, what the plans earned, and the difference. Reads Postgres rather than Prometheus: a bill has to be exact and has to group by account, and a sampling time-series database can do neither.",
+  "tags": [
+    "appli",
+    "billing"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "editable": true,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "The bottom line",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "title": "Revenue (settled)",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(cents), 0) / 100.0 AS \"Revenue BRL\"\nFROM purchases\nWHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()",
+          "refId": "A"
+        }
+      ],
+      "description": "Settled purchases only. A purchase awaiting payment is not money, and counting it would make the margin look best exactly when nobody has paid.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyBRL",
+          "custom": {}
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Model cost",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 5,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(usd), 0) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"Cost BRL\"\nFROM model_call_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo()",
+          "refId": "A"
+        }
+      ],
+      "description": "Computed from stored token counts against the rates in model_prices. Nothing stores money, so correcting a rate recomputes every figure on this dashboard.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyBRL",
+          "custom": {}
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Profit",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 10,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  COALESCE((SELECT SUM(cents) / 100.0 FROM purchases\n            WHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()), 0)\n  - COALESCE((SELECT SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') FROM model_call_costs\n              WHERE created_at BETWEEN $__timeFrom() AND $__timeTo()), 0) AS \"Profit BRL\" ",
+          "refId": "A"
+        }
+      ],
+      "description": "Revenue minus what the models charged. It excludes Postgres, RabbitMQ, Pinecone and the machine this runs on, none of which are per-generation costs \u2014 so it is gross margin on the variable cost, not net profit.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyBRL",
+          "custom": {}
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Margin",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 15,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH r AS (SELECT COALESCE(SUM(cents) / 100.0, 0) AS brl FROM purchases\n                    WHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()),\n     c AS (SELECT COALESCE(SUM(usd), 0) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS brl FROM model_call_costs\n           WHERE created_at BETWEEN $__timeFrom() AND $__timeTo())\nSELECT CASE WHEN r.brl > 0 THEN (r.brl - c.brl) / r.brl END AS \"Margin\"\nFROM r CROSS JOIN c",
+          "refId": "A"
+        }
+      ],
+      "description": "The plan catalogue was priced for a floor of 50%. Below that, a plan is selling generations at close to what they cost.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.5
+              },
+              {
+                "color": "green",
+                "value": 0.7
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Cost per resume",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 20,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(AVG(usd), 0) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"BRL / resume\"\nFROM resume_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo() AND calls > 0",
+          "refId": "A"
+        }
+      ],
+      "description": "The number the plan prices were built on. COST_PER_RESUME_CENTS in app/domain/plans.py is the assumption; this is the measurement, and if they disagree the catalogue is wrong.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyBRL",
+          "custom": {}
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 200,
+      "type": "row",
+      "title": "By model",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 6
+      },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "title": "Cost by model",
+      "type": "piechart",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT model AS metric, SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS value\nFROM model_call_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo()\nGROUP BY model\nHAVING SUM(usd) > 0\nORDER BY value DESC",
+          "refId": "A"
+        }
+      ],
+      "description": "Embeddings are usually a rounding error next to selection, and this is the panel that proves it rather than assuming it.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {},
+          "unit": "currencyBRL"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "values": [
+            "value",
+            "percent"
+          ]
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": true
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Spend over time, by model",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 8,
+        "y": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  $__timeGroupAlias(created_at, $__interval),\n  model AS metric,\n  SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"BRL\"\nFROM model_call_costs\nWHERE $__timeFilter(created_at)\nGROUP BY 1, 2\nORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyBRL",
+          "custom": {
+            "fillOpacity": 25,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "sum"
+          ]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "Per model: calls, tokens, cost and what it is charged",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  c.model                              AS \"Model\",\n  c.provider                           AS \"Provider\",\n  c.purpose                            AS \"Purpose\",\n  COUNT(*)                             AS \"Calls\",\n  SUM(c.input_tokens)                  AS \"Input tokens\",\n  SUM(c.output_tokens)                 AS \"Output tokens\",\n  ROUND(AVG(c.latency_ms))             AS \"Avg ms\",\n  p.input_usd_per_million              AS \"$/1M in\",\n  p.output_usd_per_million             AS \"$/1M out\",\n  SUM(c.usd)                           AS \"USD\",\n  SUM(c.usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl')                  AS \"BRL\"\nFROM model_call_costs c\nLEFT JOIN model_prices p ON p.model = c.model\nWHERE c.created_at BETWEEN $__timeFrom() AND $__timeTo()\nGROUP BY c.model, c.provider, c.purpose, p.input_usd_per_million, p.output_usd_per_million\nORDER BY SUM(c.usd) DESC NULLS LAST",
+          "refId": "A"
+        }
+      ],
+      "description": "The rate columns come from model_prices and are editable: a wrong published price is one UPDATE away from being right across the whole history, because the rows store tokens rather than money. A null in USD means this model has no price row at all \u2014 unpriced, not free.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "BRL"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyBRL"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "USD"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "footer": {
+          "show": true,
+          "reducer": [
+            "sum"
+          ],
+          "fields": [
+            "Calls",
+            "Input tokens",
+            "Output tokens",
+            "USD",
+            "BRL"
+          ]
+        }
+      }
+    },
+    {
+      "id": 300,
+      "type": "row",
+      "title": "By user",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "panels": []
+    },
+    {
+      "id": 20,
+      "title": "Revenue, cost and profit per account",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  owner        AS \"Account\",\n  resumes      AS \"Resumes\",\n  purchases    AS \"Purchases\",\n  model_calls  AS \"Model calls\",\n  revenue_brl  AS \"Revenue\",\n  cost_brl     AS \"Cost\",\n  profit_brl   AS \"Profit\",\n  margin       AS \"Margin\"\nFROM owner_economics\nORDER BY profit_brl DESC NULLS LAST",
+          "refId": "A"
+        }
+      ],
+      "description": "The whole reason the bill lives in Postgres and not in Prometheus: this grouping needs one series per account, which is exactly the cardinality a time-series database cannot carry. A negative profit here is an account generating on welcome credits, which is what those credits are for.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "Revenue|Cost|Profit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyBRL"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Margin"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 0.5
+                    },
+                    {
+                      "color": "green",
+                      "value": 0.7
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Profit"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 0
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "footer": {
+          "show": true,
+          "reducer": [
+            "sum"
+          ],
+          "fields": [
+            "Resumes",
+            "Revenue",
+            "Cost",
+            "Profit"
+          ]
+        }
+      }
+    },
+    {
+      "id": 21,
+      "title": "Spend per account over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  $__timeGroupAlias(created_at, $__interval),\n  COALESCE(owner, 'anonymous') AS metric,\n  SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"BRL\"\nFROM model_call_costs\nWHERE $__timeFilter(created_at)\nGROUP BY 1, 2\nORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "description": "'anonymous' is an open instance with no sign-in, where every generation belongs to the one local account.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyBRL",
+          "custom": {
+            "fillOpacity": 25,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "sum"
+          ]
+        }
+      }
+    },
+    {
+      "id": 22,
+      "title": "Most expensive generations",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  resume_id                AS \"Resume\",\n  owner                    AS \"Account\",\n  title                    AS \"Title\",\n  status                   AS \"Status\",\n  attempts                 AS \"Graph attempts\",\n  input_tokens             AS \"Input\",\n  output_tokens            AS \"Output\",\n  usd * (SELECT value FROM billing_config WHERE key = 'usd_brl')             AS \"Cost\"\nFROM resume_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo() AND calls > 0\nORDER BY usd DESC\nLIMIT 25",
+          "refId": "A"
+        }
+      ],
+      "description": "Sorted by cost, so the two-attempt generations float to the top: a resume the fidelity check rejected once costs roughly twice as much as one it did not.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyBRL"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 400,
+      "type": "row",
+      "title": "Assumptions",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "panels": []
+    },
+    {
+      "id": 30,
+      "title": "The rates every figure above is computed from",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 16,
+        "x": 0,
+        "y": 44
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  model                  AS \"Model\",\n  provider               AS \"Provider\",\n  input_usd_per_million  AS \"$/1M input\",\n  output_usd_per_million AS \"$/1M output\",\n  note                   AS \"Where this came from\",\n  updated_at             AS \"Updated\"\nFROM model_prices\nORDER BY input_usd_per_million DESC",
+          "refId": "A"
+        }
+      ],
+      "description": "Seeded with the published rates of September 2026 and meant to be corrected: UPDATE model_prices SET input_usd_per_million = ... and every number on this dashboard follows.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {}
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    },
+    {
+      "id": 31,
+      "title": "Exchange rate",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 44
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT key AS \"Setting\", value AS \"Value\", note AS \"Why\"\nFROM billing_config",
+          "refId": "A"
+        }
+      ],
+      "description": "Costs are billed in USD and plans sell in BRL. Profit needs one currency, so this is the rate the views convert at. Set it to what the card statement charged, not to the spot rate.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {}
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      }
+    }
+  ]
+}

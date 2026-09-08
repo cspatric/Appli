@@ -1,9 +1,17 @@
 """Chooses what goes into the resume for one job posting.
 
-The model receives everything that really exists (the whole profile) and returns
-DATA, never LaTeX. It decides what goes in, in what order and in what words; the
-layout always comes out of the same template. That avoids compilation errors
-from malformed LaTeX and, above all, avoids a resume inventing experience.
+The model receives what really exists and returns DATA, never LaTeX. It decides
+what goes in, in what order and in what words; the layout always comes out of
+the same template. That avoids compilation errors from malformed LaTeX and,
+above all, avoids a resume inventing experience.
+
+"What really exists" used to mean the whole profile, every time. It now means the
+whole profile *ranked against this posting*, when retrieval is configured. The
+distinction is narrow and worth being precise about: retrieval reorders and can
+trim, it never substitutes -- the records that reach the prompt are the same
+localised records the profile returned, and the fidelity check still compares
+against the untouched profile. A retrieval that is off, unconfigured or having a
+bad minute gives the old behaviour exactly.
 
 The prompt here says what to do; the SHAPE of the answer is not written in it,
 it is the JSON Schema in ``domain/resume_schema.py``, delivered over each
@@ -25,6 +33,7 @@ from ..domain.models import ResumeContent
 from ..domain.ports import FidelityChecker, ProfileReader
 from ..domain.resume_schema import resume_schema
 from ..infrastructure.llm.chain import ProviderChain
+from .retrieval import Retrieval
 
 LANGUAGE_NAMES = {'pt': 'Portuguese', 'en': 'English', 'es': 'Spanish'}
 
@@ -37,13 +46,24 @@ class LlmContentSelector:
         profile: ProfileReader,
         chain: ProviderChain,
         fidelity: FidelityChecker,
+        retrieval: Retrieval | None = None,
     ) -> None:
         self._profile = profile
         self._chain = chain
         self._fidelity = fidelity
+        self._retrieval = retrieval
 
-    def select(self, job_posting: str, language: str, notes: str | None = None) -> ResumeContent:
-        answer = self._chain.structure(self._build_prompt(job_posting, language, notes), resume_schema())
+    def select(
+        self,
+        job_posting: str,
+        language: str,
+        notes: str | None = None,
+        owner: str | None = None,
+        resume_id: int | None = None,
+    ) -> ResumeContent:
+        answer = self._chain.structure(
+            self._build_prompt(job_posting, language, notes, owner), resume_schema()
+        )
 
         content = ResumeContent.from_model_output(answer.payload)
 
@@ -62,8 +82,15 @@ class LlmContentSelector:
 
         return content
 
-    def _build_prompt(self, job_posting: str, language: str, notes: str | None) -> str:
-        material = json.dumps(self._profile.material(language).as_dict(), ensure_ascii=False, indent=2)
+    def _build_prompt(
+        self, job_posting: str, language: str, notes: str | None, owner: str | None = None
+    ) -> str:
+        chosen = self._profile.material(language).as_dict()
+
+        if self._retrieval is not None:
+            chosen, _ = self._retrieval.relevant(chosen, job_posting, owner)
+
+        material = json.dumps(chosen, ensure_ascii=False, indent=2)
         skills = json.dumps(self._profile.skills(), ensure_ascii=False, indent=2)
         language_name = LANGUAGE_NAMES.get(language, 'English')
 
@@ -97,7 +124,9 @@ JOB POSTING:
 WHAT TO DO:
 1. Read the posting and work out what it is really asking for.
 2. Pick, from the material, what answers those asks, and order it from most
-   relevant to least. Whatever does not speak to the posting stays out.
+   relevant to least. Whatever does not speak to the posting stays out. The
+   material already arrives roughly in that order -- treat it as a hint from a
+   first pass, not as a decision you have to honour.
 3. Rewrite each bullet opening with an action verb and closing on the outcome,
    keeping any numbers that already exist in the material.
 4. An experience or project only goes in if you can write a bullet about it that

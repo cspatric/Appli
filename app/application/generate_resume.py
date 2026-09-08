@@ -46,6 +46,7 @@ class GenerateResume:
         renderer: DocumentRenderer,
         compiler: DocumentCompiler,
         on_failure: Callable[[int, BaseException], None] | None = None,
+        on_content: Callable[[Resume], None] | None = None,
     ) -> None:
         self._repository = repository
         self._selector = selector
@@ -55,6 +56,11 @@ class GenerateResume:
         # credit it was charged, today. A callback rather than a port, because
         # this use case has no business knowing what a resume costs.
         self._on_failure = on_failure or (lambda resume_id, failure: None)
+        # And the mirror of it: a posting that was answered is worth
+        # remembering, so the next similar one arrives with a precedent. Also a
+        # callback, for the same reason -- this use case has no business knowing
+        # that a vector store exists.
+        self._on_content = on_content or (lambda resume: None)
 
     def execute(self, resume_id: int) -> None:
         """Both halves, in order, with failures recorded rather than raised.
@@ -90,7 +96,13 @@ class GenerateResume:
 
             return False
 
-        content = self._selector.select(resume.job_posting, resume.language, resume.notes)
+        content = self._selector.select(
+            resume.job_posting,
+            resume.language,
+            resume.notes,
+            owner=resume.owner,
+            resume_id=resume_id,
+        )
         latex = self._renderer.render(content, resume.language)
 
         self._repository.update(
@@ -99,6 +111,14 @@ class GenerateResume:
             content=content,
             latex=latex,
         )
+
+        # After the save, never before: a posting is only worth remembering once
+        # the answer to it is durable, and this must not be able to fail a
+        # generation that has already succeeded.
+        try:
+            self._on_content(resume)
+        except Exception:  # noqa: BLE001 - bookkeeping, not the deliverable
+            log.exception('The content hook for resume %s raised', resume_id)
 
         return True
 

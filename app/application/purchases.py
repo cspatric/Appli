@@ -1,0 +1,200 @@
+"""Selling a plan, from the button to the credits.
+
+Two halves that never meet in the same request.
+
+**Starting** a purchase asks Appmax for a hosted checkout, records what is being
+bought and hands back a URL. Nothing is granted here — the person has not paid.
+
+**Settling** one happens when Appmax says an order was paid. The webhook payload
+is unsigned, and the module that receives it says so plainly, so this does not
+believe it: it re-reads the order through the API and grants credits only if
+Appmax itself calls it paid. Anyone who learns the webhook URL can post
+``order_paid`` to it; nobody can make the API agree.
+
+Granting runs at most once per order. A webhook is retried, sometimes
+enthusiastically, and handing out a plan twice for one payment is a bug found
+only by whoever benefited from it.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from ..domain.errors import PaymentFailed
+from ..domain.plans import Plan
+from ..infrastructure.payments.appmax import AppmaxClient
+from ..infrastructure.persistence.sqlite_purchases import SqlitePurchases
+from .billing import Billing
+
+log = logging.getLogger(__name__)
+
+#: Order statuses Appmax reports for money that actually arrived.
+PAID_STATUSES = frozenset({'aprovado', 'approved', 'paid', 'integrado', 'authorized'})
+
+
+@dataclass(frozen=True)
+class StartedPurchase:
+    """What to tell the browser after a plan is chosen."""
+
+    plan: str
+    credits: int
+    balance: int
+    #: The same two words the API answers with, typed here so a new one has to
+    #: be added in both places or neither.
+    status: Literal['fulfilled', 'awaiting_payment']
+    checkout_url: str = ''
+    message: str = ''
+
+
+class Purchases:
+    """The credit side of buying a plan."""
+
+    def __init__(self, billing: Billing, payments: AppmaxClient, store: SqlitePurchases) -> None:
+        self._billing = billing
+        self._payments = payments
+        self._store = store
+
+    def start(self, *, owner: str, email: str, plan: Plan) -> StartedPurchase:
+        """Send somebody to a checkout, or hand the credits over in demo mode."""
+        if not self._payments.is_available():
+            # No merchant credentials: this is a demo, and it says so rather than
+            # letting anyone believe a card was charged.
+            balance = self._billing.fulfil(owner, plan)
+
+            return StartedPurchase(
+                plan=plan.code,
+                credits=plan.credits,
+                balance=balance,
+                status='fulfilled',
+                message='Créditos liberados sem cobrança: nenhum meio de pagamento configurado.',
+            )
+
+        try:
+            link = self._payments.create_payment_link(
+                name=f'{plan.name} — {plan.credits} créditos',
+                description=plan.blurb,
+                value=plan.price_cents,
+            )
+        except PaymentFailed as failure:
+            log.warning('Appmax refused a payment link for %s: %s', plan.code, failure)
+            raise
+
+        # Appmax has called this field different things; take the first that
+        # looks like a URL rather than guessing which version answered.
+        checkout = next(
+            (str(link[key]) for key in ('checkout_url', 'url', 'payment_link', 'link')
+             if str(link.get(key) or '').startswith('http')),
+            '',
+        )
+
+        self._store.start(
+            owner=owner,
+            email=email,
+            plan=plan.code,
+            credits=plan.credits,
+            cents=plan.price_cents,
+            checkout=checkout,
+        )
+
+        return StartedPurchase(
+            plan=plan.code,
+            credits=plan.credits,
+            balance=self._billing.balance(owner) or 0,
+            status='awaiting_payment',
+            checkout_url=checkout,
+            message='Abra o checkout para pagar. Os créditos entram assim que o pagamento for confirmado.',
+        )
+
+    def settle(self, order_id: Any) -> bool:
+        """Confirm an order with Appmax and grant what it bought.
+
+        Returns whether this call was the one that granted. Everything else --
+        an order that is not paid, one already settled, one nobody here is
+        waiting for -- answers ``False`` without raising, because the caller is a
+        webhook and its only job is to say 200.
+        """
+        if not order_id or self._store.already_settled(str(order_id)):
+            return False
+
+        try:
+            order = self._payments.order(int(order_id))
+        except (PaymentFailed, ValueError, TypeError) as failure:
+            log.warning('Could not read Appmax order %s: %s', order_id, failure)
+
+            return False
+
+        if str(order.get('status') or '').lower() not in PAID_STATUSES:
+            log.info('Appmax order %s is %r, not granting', order_id, order.get('status'))
+
+            return False
+
+        # An order we opened ourselves — a Pix — carries our own row. That is an
+        # exact match, and it is tried before the guesswork below.
+        pending = self._store.by_order(str(order_id))
+
+        if pending is None:
+            email = self._buyer_email(order)
+            cents = self._total_cents(order)
+            pending = self._store.awaiting(email=email, cents=cents) if email else None
+
+        if pending is None:
+            # Paid, and nothing here is waiting for it. Worth a loud log rather
+            # than a guess: granting on a hunch is how somebody gets credits they
+            # did not buy.
+            log.error(
+                'Appmax order %s was paid (%s cents) with no purchase awaiting it',
+                order_id, self._total_cents(order),
+            )
+
+            return False
+
+        if pending.is_settled:
+            return False
+
+        settled = (
+            self._store.mark_paid(pending.id)
+            if pending.order_id
+            else self._store.settle(pending.id, str(order_id))
+        )
+
+        if not settled:
+            return False
+
+        from ..domain.plans import find_plan
+
+        plan = find_plan(pending.plan)
+
+        if plan is None:
+            log.error('Purchase %s names plan %r, which no longer exists', pending.id, pending.plan)
+
+            return False
+
+        self._billing.fulfil(pending.owner, plan)
+        log.info('Granted %s credits to %s for order %s', plan.credits, pending.owner, order_id)
+
+        return True
+
+    @staticmethod
+    def _buyer_email(order: dict[str, Any]) -> str:
+        customer = order.get('customer')
+        nested = customer.get('email') if isinstance(customer, dict) else None
+
+        return str(nested or order.get('email') or '').strip().lower()
+
+    @staticmethod
+    def _total_cents(order: dict[str, Any]) -> int:
+        """Appmax reports totals in reais, as a number or a string."""
+        for key in ('total', 'total_paid', 'value', 'amount'):
+            raw = order.get(key)
+
+            if raw in (None, ''):
+                continue
+
+            try:
+                return round(float(str(raw).replace(',', '.')) * 100)
+            except (TypeError, ValueError):
+                continue
+
+        return 0

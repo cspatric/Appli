@@ -19,6 +19,7 @@ import httpx
 
 from ...config import Settings
 from ...domain.errors import ProviderError
+from ...domain.models import ModelUsage, ProviderAnswer
 from ...domain.resume_schema import to_gemini_dialect
 from .parsing import extract_json
 
@@ -36,7 +37,9 @@ class GeminiProvider:
     def is_available(self) -> bool:
         return bool(self._settings.gemini_api_key)
 
-    def structure(self, prompt: str, schema: dict[str, Any], system: str | None = None) -> dict[str, Any]:
+    def structure(
+        self, prompt: str, schema: dict[str, Any], system: str | None = None
+    ) -> ProviderAnswer:
         key = self._settings.gemini_api_key
 
         if not key:
@@ -73,6 +76,18 @@ class GeminiProvider:
         response.raise_for_status()
 
         payload = response.json()
+
+        # Gemini names them differently and does not report a latency, so this
+        # one is measured here. It is the round trip rather than the model's own
+        # time, which is worth knowing when comparing it with Bedrock's.
+        counted = payload.get('usageMetadata') or {}
+        usage = ModelUsage(
+            provider='gemini',
+            model=self._settings.gemini_model,
+            input_tokens=int(counted.get('promptTokenCount') or 0),
+            output_tokens=int(counted.get('candidatesTokenCount') or 0),
+            latency_ms=int(response.elapsed.total_seconds() * 1000),
+        )
         candidates = payload.get('candidates') or [{}]
         parts = (candidates[0].get('content') or {}).get('parts') or []
         text = ''.join(part.get('text', '') for part in parts if isinstance(part, dict))
@@ -82,7 +97,7 @@ class GeminiProvider:
         parsed = extract_json(text) if text.strip() else None
 
         if parsed:
-            return parsed
+            return ProviderAnswer(payload=parsed, usage=usage)
 
         reason = candidates[0].get('finishReason', 'no reason given')
 

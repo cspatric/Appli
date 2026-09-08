@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from ...domain.errors import AllProvidersFailed
+from ...domain.models import ModelUsage
 from ...domain.ports import LlmProvider
 
 log = logging.getLogger(__name__)
@@ -28,10 +29,11 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ChainAnswer:
-    """What came back, and which link produced it."""
+    """What came back, which link produced it, and what that link consumed."""
 
     payload: dict[str, Any]
     provider: str
+    usage: ModelUsage | None = None
 
 
 class ProviderChain:
@@ -57,12 +59,14 @@ class ProviderChain:
                 continue
 
             try:
-                payload = provider.structure(prompt, schema, system)
+                answer = provider.structure(prompt, schema, system)
 
-                if not payload:
+                if not answer.payload:
                     raise ValueError('the answer came back empty')
 
-                return ChainAnswer(payload=payload, provider=provider.name)
+                return ChainAnswer(
+                    payload=answer.payload, provider=provider.name, usage=answer.usage
+                )
             except Exception as error:  # noqa: BLE001 - any failure drops the link, not the request
                 attempts[provider.name] = _summarise(error)
 

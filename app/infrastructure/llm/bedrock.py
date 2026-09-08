@@ -34,6 +34,7 @@ import httpx
 
 from ...config import Settings
 from ...domain.errors import ProviderError
+from ...domain.models import ModelUsage, ProviderAnswer
 from ...domain.resume_schema import TOOL_DESCRIPTION, TOOL_NAME
 from .parsing import extract_json
 
@@ -70,7 +71,9 @@ class BedrockProvider:
     def is_available(self) -> bool:
         return bool(self._settings.bedrock_api_key) and bool(self._model_id)
 
-    def structure(self, prompt: str, schema: dict[str, Any], system: str | None = None) -> dict[str, Any]:
+    def structure(
+        self, prompt: str, schema: dict[str, Any], system: str | None = None
+    ) -> ProviderAnswer:
         key = self._settings.bedrock_api_key
 
         if not key:
@@ -99,7 +102,7 @@ class BedrockProvider:
         schema: dict[str, Any],
         system: str | None,
         tool_choice: dict[str, Any],
-    ) -> dict[str, Any]:
+    ) -> ProviderAnswer:
         body: dict[str, Any] = {
             'messages': [{'role': 'user', 'content': [{'text': prompt}]}],
             'inferenceConfig': {'maxTokens': self._settings.max_tokens, 'temperature': 0.2},
@@ -137,11 +140,23 @@ class BedrockProvider:
         payload = response.json()
         blocks = (payload.get('output') or {}).get('message', {}).get('content') or []
 
+        # Converse reports both, and the latency it reports is the model's own
+        # rather than the round trip -- which is the number worth comparing
+        # between providers, since the network is ours and not theirs.
+        counted = payload.get('usage') or {}
+        usage = ModelUsage(
+            provider=self._name,
+            model=self._model_id,
+            input_tokens=int(counted.get('inputTokens') or 0),
+            output_tokens=int(counted.get('outputTokens') or 0),
+            latency_ms=int((payload.get('metrics') or {}).get('latencyMs') or 0),
+        )
+
         for block in blocks:
             arguments = (block or {}).get('toolUse', {}).get('input')
 
             if isinstance(arguments, dict) and arguments:
-                return arguments
+                return ProviderAnswer(payload=arguments, usage=usage)
 
         # No tool call. Under ``auto`` that is a legitimate choice, and the text
         # the model wrote instead is usually the object: the tolerant parser is
@@ -152,7 +167,7 @@ class BedrockProvider:
             parsed = extract_json(text)
 
             if parsed:
-                return parsed
+                return ProviderAnswer(payload=parsed, usage=usage)
 
         reason = payload.get('stopReason', 'no reason given')
 

@@ -1,0 +1,90 @@
+"""Tries providers in order and returns the first good answer.
+
+It exists because depending on a single model is not realistic: free-tier Gemini
+answers 503 at busy hours, a Bedrock family can run out of quota, and any of them
+can simply take too long. Each stumble drops one link, not the request.
+
+The chain receives its providers already built and ordered. That is the
+Open-Closed Principle in practice: adding a fourth vendor means writing an
+adapter and registering it in the factory, and this file does not change. It is
+also Dependency Inversion -- the chain depends on the ``LlmProvider`` port, and
+knows nothing about httpx, keys or endpoints.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from ...domain.errors import AllProvidersFailed
+from ...domain.ports import LlmProvider
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ChainAnswer:
+    """What came back, and which link produced it."""
+
+    payload: dict[str, Any]
+    provider: str
+
+
+class ProviderChain:
+    """Ordered fallback across providers. Implements no port itself -- it is what
+    ``LlmContentSelector`` depends on."""
+
+    def __init__(self, providers: Sequence[LlmProvider]) -> None:
+        self._providers = list(providers)
+
+    def structure(self, prompt: str, schema: dict[str, Any], system: str | None = None) -> ChainAnswer:
+        """Ask for the object in the schema's shape and report who delivered it.
+
+        A model that answers but escapes the shape counts as a failure and the
+        next one takes over: the following link's answer beats a resume built on
+        half an object.
+        """
+        attempts: dict[str, str] = {}
+
+        for provider in self._providers:
+            if not provider.is_available():
+                attempts[provider.name] = 'not configured'
+
+                continue
+
+            try:
+                payload = provider.structure(prompt, schema, system)
+
+                if not payload:
+                    raise ValueError('the answer came back empty')
+
+                return ChainAnswer(payload=payload, provider=provider.name)
+            except Exception as error:  # noqa: BLE001 - any failure drops the link, not the request
+                attempts[provider.name] = _summarise(error)
+
+                log.warning('AI provider failed, trying the next one: %s (%s)', provider.name, error)
+
+        # Nobody answered. The message lists what each one claimed, because
+        # otherwise the page would only say "failed" and the log would have to be
+        # opened by hand.
+        detail = ' | '.join(f'{name}: {error}' for name, error in attempts.items())
+
+        raise AllProvidersFailed(f'No model answered. {detail}')
+
+
+def _summarise(error: Exception) -> str:
+    """One line per failure: the log keeps the rest."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f'HTTP {error.response.status_code}'
+
+    if isinstance(error, httpx.TimeoutException):
+        return 'timed out'
+
+    if isinstance(error, httpx.HTTPError):
+        return f'network failure: {type(error).__name__}'
+
+    return str(error)[:90]

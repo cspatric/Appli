@@ -1,0 +1,118 @@
+# The whole application: API, worker, broker, results, and somewhere to look.
+#
+#   docker compose up -d
+#   docker compose logs -f worker
+#
+# The queue is what this file is really for. With `QUEUE_BACKEND=thread` the API
+# needs none of it and generates in its own process; everything below exists so a
+# generation survives a deploy, retries a bad minute, and can be inspected while
+# it waits.
+
+services:
+  rabbitmq:
+    # The broker. Chosen over Redis for one property: it acknowledges messages in
+    # the protocol, so a worker that dies mid-generation hands its message back
+    # instead of leaving it to a visibility timeout.
+    #
+    # Pinned to 3.13, and not to 4, for a reason worth writing down. RabbitMQ 4
+    # removed transient non-exclusive queues, and Celery's remote control -- the
+    # pidbox behind `celery inspect`, mingle, gossip and everything Flower shows
+    # about workers -- still declares exactly that. On 4.x the worker loops on
+    # `INTERNAL_ERROR - Feature transient_nonexcl_queues is deprecated` and never
+    # declares a queue at all. The application's own queues are durable and would
+    # be fine; it is the control plane that is not. 3.13 is the current LTS.
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - '5672:5672'
+      - '15672:15672'   # the management UI: queues, rates, and what is stuck
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-guest}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    # Results only. They are small, expire in an hour, and are read far more
+    # often than they are written, which is the shape Redis is good at.
+    image: redis:7-alpine
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: .
+    ports:
+      - '5000:5000'
+    environment:
+      QUEUE_BACKEND: celery
+      BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
+      RESULT_BACKEND: redis://redis:6379/0
+    env_file:
+      - .env
+    volumes:
+      # Shared with the worker: the API records the intent and serves the PDF,
+      # the worker writes both. This is the seam where SQLite starts to strain,
+      # and where Postgres eventually belongs.
+      - data:/data
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command:
+      - celery
+      - -A
+      - celery_worker.app
+      - worker
+      - --queues=generation,compilation
+      - --concurrency=2
+      - --prefetch-multiplier=1
+      - --loglevel=INFO
+    environment:
+      QUEUE_BACKEND: celery
+      BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
+      RESULT_BACKEND: redis://redis:6379/0
+    env_file:
+      - .env
+    volumes:
+      - data:/data
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    # A deploy sends SIGTERM; with acks_late the message goes back to the queue
+    # and another worker picks it up. This is the number that decides whether a
+    # generation in flight gets to finish first.
+    stop_grace_period: 120s
+    restart: unless-stopped
+
+  flower:
+    # The visibility the thread pool never had: what is queued, what is running,
+    # what failed and how many times it was retried.
+    build: .
+    command: ['celery', '-A', 'celery_worker.app', 'flower', '--port=5555']
+    ports:
+      - '5555:5555'
+    environment:
+      BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
+      RESULT_BACKEND: redis://redis:6379/0
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  rabbitmq:
+  data:

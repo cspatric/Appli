@@ -1,0 +1,72 @@
+# A small, fixed profile for the tests.
+#
+# Deliberately not the real one: these tests assert on names and years, and
+# pinning them to the profile that ships with the application would make editing
+# a job description break the test suite.
+header:
+  name: Test Person
+  title: Software Engineer
+  website: www.example.dev
+  linkedin: linkedin.com/in/test
+  github: github.com/test
+  phone: +55 31 90000-0000
+  email: test@example.com
+skills:
+  Backend: Python (FastAPI), PHP (Laravel)
+  Databases: PostgreSQL (and pgvector), Redis
+languages:
+  en:
+  - 'Portuguese: Native'
+  - 'English: B2'
+  pt:
+  - 'Português: Nativo'
+  - 'Inglês: B2'
+experience:
+- title:
+    en: Back-End Engineer
+    pt: Engenheiro Back-End
+  organization: Acme
+  period:
+    en: Mar 2025 – Present
+    pt: mar 2025 – atual
+  description:
+    en: Built services in Python.
+    pt: Construiu serviços em Python.
+  tags: [Python]
+- title:
+    en: Junior Developer
+    pt: Desenvolvedor Júnior
+  organization: Globex
+  period:
+    en: Jan 2023 – Feb 2025
+    pt: jan 2023 – fev 2025
+  description:
+    en: Maintained a Laravel monolith.
+    pt: Manteve um monólito Laravel.
+  tags: [Laravel]
+education:
+- title:
+    en: Bachelor’s in Software Engineering
+    pt: Bacharelado em Engenharia de Software
+  organization: Test University
+  period:
+    en: Jan 2024 – Present
+    pt: jan 2024 – atual
+  description: {}
+  tags: []
+certificates:
+- title: Meta Back-End Developer
+  organization: Meta
+  period: '2025'
+  description: {}
+  tags: []
+projects:
+- title:
+    en: Orbit — scheduling for clinics
+    pt: Orbit — agendamento para clínicas
+  description:
+    en: Multi-tenant scheduling.
+    pt: Agendamento multi-tenant.
+  technologies: [Python, PostgreSQL]
+  date: Jun 2025
+  link: https://github.com/test/orbit

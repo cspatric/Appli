@@ -3,7 +3,7 @@
 This module is the Dependency Inversion Principle made concrete: the use case
 in ``application/`` imports only from here, never from ``infrastructure/``. The
 arrows point inward -- high-level policy owns the interfaces, and the details
-(Postgres, httpx, Jinja, pdflatex, threads) implement them.
+(Postgres, httpx, Jinja, pdflatex, Pinecone) implement them.
 
 They are ``Protocol`` rather than base classes on purpose. Structural typing
 means an adapter satisfies a port by having the right shape, so no
@@ -18,20 +18,25 @@ write cannot corrupt a record by accident.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from .models import (
     CreditEntry,
     CreditReason,
+    EmbeddingResult,
     FidelityFinding,
     Identity,
     LoginAttempt,
+    ModelUsage,
     ProfileMaterial,
+    ProviderAnswer,
     Resume,
     ResumeContent,
     ResumeStatus,
 )
+from .retrieval import Chunk, Match
 
 
 @runtime_checkable
@@ -51,8 +56,10 @@ class LlmProvider(Protocol):
     def is_available(self) -> bool:
         """Configured well enough to be worth the attempt?"""
 
-    def structure(self, prompt: str, schema: dict[str, Any], system: str | None = None) -> dict[str, Any]:
-        """Answer the prompt in the schema's shape.
+    def structure(
+        self, prompt: str, schema: dict[str, Any], system: str | None = None
+    ) -> ProviderAnswer:
+        """Answer the prompt in the schema's shape, with what it consumed.
 
         Any failure must raise: that is how the chain knows to move on. An empty
         object counts as a failure too.
@@ -165,7 +172,21 @@ class ProfileWriter(Protocol):
 class ContentSelector(Protocol):
     """Chooses what goes into the resume for one job posting."""
 
-    def select(self, job_posting: str, language: str, notes: str | None = None) -> ResumeContent: ...
+    def select(
+        self,
+        job_posting: str,
+        language: str,
+        notes: str | None = None,
+        owner: str | None = None,
+        resume_id: int | None = None,
+    ) -> ResumeContent:
+        """``resume_id`` and ``owner`` are for attribution, not for choosing.
+
+        Nothing about the selection depends on them. They are what lets a token
+        count be filed against the resume that spent it and the account that
+        will be billed for it, which is the difference between a total and a
+        bill.
+        """
 
 
 @runtime_checkable
@@ -263,3 +284,65 @@ class GenerationQueue(Protocol):
 
     def run_now(self, resume_id: int) -> None:
         """Run it on the calling thread, for synchronous and MCP paths."""
+
+@runtime_checkable
+class Embedder(Protocol):
+    """Turns text into vectors.
+
+    ``kind`` exists because asymmetric models want to know which side they are
+    embedding: a stored record and the question being asked of it are encoded
+    differently, and passing the wrong one quietly costs accuracy rather than
+    raising. Cohere calls them ``search_document`` and ``search_query``; a
+    symmetric model can ignore the distinction, which is why it is a hint on the
+    port and not two methods.
+    """
+
+    @property
+    def dimensions(self) -> int:
+        """The width of the vectors this produces. The index is created to match."""
+
+    def is_available(self) -> bool:
+        """Whether it is configured well enough to be called."""
+
+    def embed(self, texts: Sequence[str], *, kind: str = 'document') -> EmbeddingResult:
+        """One vector per text, in the same order, with what it consumed."""
+
+
+@runtime_checkable
+class VectorStore(Protocol):
+    """Where vectors live, and what is asked of them.
+
+    ``owner`` is the tenant. Every method takes it and no method can be called
+    without it, which is the same reasoning as the owner in the resume
+    repository's WHERE clause: scoping that a caller has to remember to apply is
+    scoping that leaks the first time somebody forgets.
+    """
+
+    def is_available(self) -> bool: ...
+
+    def upsert(self, owner: str | None, chunks: Sequence[Chunk]) -> int:
+        """Store or replace these chunks. Returns how many were written."""
+
+    def search(
+        self, owner: str | None, vector: Sequence[float], *, limit: int, kind: str | None = None
+    ) -> list[Match]:
+        """The closest chunks, best first."""
+
+    def forget(self, owner: str | None, ids: Sequence[str]) -> None:
+        """Remove these chunks, for a record that no longer exists."""
+
+@runtime_checkable
+class UsageLedger(Protocol):
+    """Where a model call's token count is recorded.
+
+    Separate from the credit ledger and it is worth being clear why: that one is
+    what the *customer* is charged, in whole credits, and it has to refuse to go
+    negative. This one is what the *vendor* charges us, in tokens, and it never
+    refuses anything -- it is bookkeeping, and bookkeeping that can fail a
+    generation is worse than bookkeeping that is missing a row.
+    """
+
+    def record(self, usage: ModelUsage, *, resume_id: int | None = None,
+               owner: str | None = None) -> None:
+        """Write one call. Must not raise into the caller."""
+

@@ -278,3 +278,61 @@ class Resume:
             return datetime.fromisoformat(self.created_at).astimezone().strftime('%d/%m/%Y %H:%M')
         except ValueError:
             return self.created_at
+
+@dataclass(frozen=True)
+class ModelUsage:
+    """What one call to one model consumed.
+
+    Tokens and milliseconds, never money. The rate belongs to a price table that
+    an operator can correct; a cost baked in here would be a number that was
+    right on the day it was written and wrong from then on.
+
+    ``attempt`` is which pass of the selection graph's retry cycle this was.
+    Anything above 1 is a call the fidelity check caused, which is the only way
+    to answer whether that cycle pays for itself.
+    """
+
+    provider: str
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    latency_ms: int = 0
+    purpose: str = 'selection'
+    attempt: int = 1
+    ok: bool = True
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+
+@dataclass(frozen=True)
+class ProviderAnswer:
+    """One provider's answer, with what it cost to get.
+
+    The usage travels *with* the payload rather than being asked for afterwards.
+    A provider that remembered its last call on itself would be a shared object
+    with mutable state, and the generating thread and a request thread reach the
+    same one.
+    """
+
+    payload: dict[str, Any]
+    usage: ModelUsage
+
+
+@dataclass(frozen=True)
+class EmbeddingResult:
+    """Vectors, and what producing them consumed.
+
+    The usage is returned rather than recorded, and that direction is the point.
+    The embedder is the only thing that knows the token count; the only thing
+    that knows *whose* generation asked for it is the caller. Having the
+    embedder write the row made every embedding land with no account against it,
+    so a per-account bill counted the model call and silently missed the
+    retrieval that fed it.
+
+    A list, not one entry: a batch above the vendor's limit is several calls.
+    """
+
+    vectors: list[list[float]]
+    usage: list[ModelUsage] = field(default_factory=list)

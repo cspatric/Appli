@@ -12,7 +12,7 @@ from app.application.sign_in import SignIn
 from app.domain.errors import AccessDenied, AuthenticationFailed, CompilationFailed, MalformedContent
 from app.domain.models import Identity, LoginAttempt, ResumeContent, ResumeStatus
 from app.infrastructure.llm.chain import ChainAnswer
-from app.infrastructure.persistence.sqlite_repository import SqliteResumeRepository
+from app.infrastructure.persistence.postgres_repository import PostgresResumeRepository
 from app.infrastructure.profile.yaml_profile import YamlProfile
 
 
@@ -112,14 +112,14 @@ class TestContentSelector:
 
 class TestGenerateResume:
     @pytest.fixture
-    def repository(self, tmp_path):
-        return SqliteResumeRepository(tmp_path / 'db.sqlite', 660)
+    def repository(self, database):
+        return PostgresResumeRepository(database, 660)
 
     class Selector:
         def __init__(self, content=None, error=None):
             self.content, self.error = content or ResumeContent(title='Chosen', summary='S'), error
 
-        def select(self, posting, language, notes=None):
+        def select(self, posting, language, notes=None, owner=None, resume_id=None):
             if self.error:
                 raise self.error
 
@@ -270,14 +270,14 @@ class TestIdempotency:
     """
 
     @pytest.fixture
-    def repository(self, tmp_path):
-        return SqliteResumeRepository(tmp_path / 'db.sqlite', 660)
+    def repository(self, database):
+        return PostgresResumeRepository(database, 660)
 
     class CountingSelector:
         def __init__(self):
             self.calls = 0
 
-        def select(self, posting, language, notes=None):
+        def select(self, posting, language, notes=None, owner=None, resume_id=None):
             self.calls += 1
 
             return ResumeContent(title='Chosen', summary='A summary.')

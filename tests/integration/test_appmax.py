@@ -42,11 +42,13 @@ def appmax() -> Iterator[FakeAppmaxServer]:
 
 
 @pytest.fixture
-def paid_settings(tmp_path: Path, profile_path: Path, appmax: FakeAppmaxServer) -> Settings:
+def paid_settings(
+    tmp_path: Path, profile_path: Path, appmax: FakeAppmaxServer, database_url: str,
+) -> Settings:
     """Settings with a fully installed Appmax: both credential pairs present."""
     return Settings(
         profile=profile_path,
-        database=tmp_path / 'resumes.sqlite',
+        database_url=database_url,
         output=tmp_path / 'compilations',
         frontend=tmp_path / 'no-build',
         secret_key='test-secret',

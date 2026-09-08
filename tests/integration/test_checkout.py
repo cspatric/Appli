@@ -39,7 +39,7 @@ def shop(secured_settings, appmax, tmp_path):
 
     return create_app(Settings(
         profile=secured_settings.profile,
-        database=secured_settings.database,
+        database_url=secured_settings.database_url,
         output=secured_settings.output,
         frontend=secured_settings.frontend,
         secret_key='test-secret',

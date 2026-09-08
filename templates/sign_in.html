@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — Resume Builder</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="centred">
+  <main class="panel gate">
+    <h1>Resume Builder</h1>
+    <p class="muted">Building a resume costs a model call and a compilation, so the
+      generator sits behind a sign-in.</p>
+
+    {% if error %}
+      <p class="warning">{{ error }}</p>
+    {% endif %}
+
+    {% if providers %}
+      <div class="providers">
+        {% for provider in providers %}
+          <a class="button provider"
+             href="{{ url_for('auth.login', provider=provider.name, next=next) }}">
+            Continue with {{ provider.label }}
+          </a>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="warning">No sign-in provider is configured. Set
+        <code>OIDC_GOOGLE_CLIENT_ID</code> and <code>OIDC_GOOGLE_CLIENT_SECRET</code>,
+        or leave them empty to run with authentication switched off.</p>
+    {% endif %}
+  </main>
+</body>
+</html>

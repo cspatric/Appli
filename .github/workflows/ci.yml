@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      # The LaTeX tests skip themselves without a compiler, and skipped is not
+      # the same as passing: the PDF path is the one thing a resume builder
+      # cannot afford to leave unexercised in CI.
+      - name: Install a LaTeX compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
+             texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended poppler-utils
+
+      - name: Install the project
+        run: pip install -e ".[dev,mcp]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Types
+        run: mypy app evaluation
+
+      # No model is called anywhere in here: the suite is free and deterministic.
+      # Measuring the real model is `python -m evaluation`, which costs money and
+      # is run on demand.
+      - name: Tests
+        run: pytest -m "not benchmark" --cov=app --cov-report=term-missing --cov-fail-under=90
+
+      - name: Benchmarks
+        run: pytest -m benchmark
+
+  frontend:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - run: npm run lint
+
+      # `tsc -b` runs first, so a type that drifted from the API's generated
+      # schema fails here rather than in a browser.
+      - run: npm run build
+
+      - run: npm test

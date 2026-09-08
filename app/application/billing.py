@@ -31,6 +31,15 @@ log = logging.getLogger(__name__)
 
 CREDITS_PER_RESUME = 1
 
+#: The account credits belong to when nobody signs in.
+#:
+#: A balance has to belong to somebody, and an instance with no OAuth client has
+#: no accounts at all. Without this, enabling credits on a laptop produced a
+#: counter that read zero forever while every generation stayed free: each ledger
+#: call short-circuits on ``owner is None``. One account, this one, so the
+#: metering can actually be exercised.
+LOCAL_OWNER = 'local'
+
 
 class Billing:
     """The credit side of asking for a resume."""

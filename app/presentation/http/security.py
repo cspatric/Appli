@@ -23,6 +23,7 @@ from typing import Any
 
 from flask import current_app, jsonify, redirect, request, session, url_for
 
+from ...application.billing import LOCAL_OWNER
 from ...application.container import Services
 from .hardening import SESSION_KEY, csrf_token
 
@@ -39,13 +40,21 @@ def current_identity() -> dict[str, str] | None:
 
 
 def current_owner() -> str | None:
-    """The key resumes are filed under, or ``None`` when sign-in is off.
+    """The key resumes and credits are filed under, or ``None`` when neither is scoped.
 
     ``None`` is what tells the repository not to scope: with authentication
     disabled there is one user and nothing to separate.
+
+    Metering is the exception. A balance has to belong to somebody, so an
+    instance that counts credits without signing anybody in files everything
+    under ``LOCAL_OWNER`` -- one owner for the resume rows and the ledger both,
+    because a charge filed under a different key than the resume is a charge
+    nothing can refund.
     """
-    if not services().sign_in.is_enabled:
-        return None
+    pieces = services()
+
+    if not pieces.sign_in.is_enabled:
+        return LOCAL_OWNER if pieces.billing.is_enabled else None
 
     identity = current_identity()
 

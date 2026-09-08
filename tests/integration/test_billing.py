@@ -203,3 +203,80 @@ class TestWhenNobodySignsIn:
         answer = post(client, '/api/resumes', json={'job_posting': POSTING})
 
         assert answer.status_code == 200
+
+
+class TestMeteringWithoutSignIn:
+    """``CREDITS_ENABLED`` on an instance nobody signs in to.
+
+    The flag used to promise metering it could not deliver: with no accounts
+    every ledger call short-circuited on ``owner is None``, so the balance read
+    zero forever while generations stayed free. There is one account now.
+    """
+
+    @pytest.fixture
+    def open_and_metered(self, settings, stub_selector):
+        from app import create_app
+        from app.application.billing import LOCAL_OWNER
+
+        object.__setattr__(settings, 'credits_enabled', True)
+        application = create_app(settings)
+        selector = StubSelector()
+        object.__setattr__(application.extensions['resume_services'], 'selector', selector)
+        application.extensions['resume_services'].queue._use_case._selector = selector
+
+        return application, LOCAL_OWNER
+
+    def test_the_local_account_starts_with_the_welcome_credits(self, open_and_metered):
+        application, _ = open_and_metered
+        body = application.test_client().get('/api/credits').get_json()
+
+        assert body['enabled'] is True
+        assert body['balance'] == WELCOME_CREDITS
+
+    def test_the_welcome_is_granted_once_however_often_the_app_is_built(
+        self, open_and_metered, settings,
+    ):
+        from app import create_app
+
+        # Every boot and every Celery worker builds a container; none of them may
+        # top the account up again.
+        create_app(settings)
+        create_app(settings)
+
+        application, _ = open_and_metered
+        body = application.test_client().get('/api/credits').get_json()
+
+        assert body['balance'] == WELCOME_CREDITS
+        assert [entry['reason'] for entry in body['history']] == ['welcome']
+
+    def test_a_generation_is_charged_to_the_same_owner_as_its_resume(
+        self, open_and_metered, post,
+    ):
+        application, owner = open_and_metered
+        client = application.test_client()
+
+        resume_id = post(client, '/api/resumes', json={'job_posting': POSTING}).get_json()['id']
+
+        # The charge and the resume row have to share a key. Filed apart, a
+        # failure refunds nothing: ``refund_on_failure`` looks the owner up on
+        # the resume.
+        charge = next(
+            entry for entry in client.get('/api/credits').get_json()['history']
+            if entry['reason'] == 'generation'
+        )
+        assert charge['resume_id'] == resume_id
+        assert application.extensions['resume_services'].repository.find(
+            resume_id, owner=owner,
+        ) is not None
+
+    def test_running_out_refuses_the_next_one(self, open_and_metered, post):
+        application, _ = open_and_metered
+        client = application.test_client()
+
+        for _ in range(WELCOME_CREDITS):
+            post(client, '/api/resumes', json={'job_posting': POSTING})
+
+        refused = post(client, '/api/resumes', json={'job_posting': POSTING})
+
+        assert refused.status_code == 402
+        assert 'Sem créditos' in refused.get_json()['error']

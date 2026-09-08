@@ -67,6 +67,26 @@ class TestResponseHeaders:
         assert 'max-age=31536000' in answer.headers['Strict-Transport-Security']
 
 
+class TestRequestSize:
+    def test_a_body_past_the_ceiling_is_refused_before_it_is_parsed(self, client):
+        # Pydantic caps the fields, but only after Flask has buffered and
+        # JSON-parsed whatever arrived: a 5 MB body was 5 MB of work for a 422.
+        from app import MAX_BODY_BYTES
+
+        answer = client.post(
+            '/api/resumes',
+            data=b'{"job_posting": "' + b'A' * (MAX_BODY_BYTES + 1024) + b'"}',
+            content_type='application/json',
+        )
+
+        assert answer.status_code == 413
+
+    def test_and_a_normal_one_is_not(self, client, post, stub_selector):
+        # The ceiling is not allowed to be in the way of real use: the largest
+        # legitimate request is a whole profile section, well under it.
+        assert post(client, '/api/resumes', json={'job_posting': 'A' * 12000}).status_code == 200
+
+
 class TestCookies:
     def test_the_session_cookie_is_httponly_and_lax(self, secured_client, sign_in):
         sign_in(secured_client)

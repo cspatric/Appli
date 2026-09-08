@@ -85,6 +85,11 @@ def create_app(settings: Settings | None = None) -> Flask:
     return app
 
 
+#: The largest request body this application will read. See the note in
+#: ``_configure_session``, which is where it is applied.
+MAX_BODY_BYTES = 1024 * 1024
+
+
 def _configure_session(app: Flask, settings: Settings) -> None:
     """Cookie settings for the signed session.
 
@@ -99,6 +104,14 @@ def _configure_session(app: Flask, settings: Settings) -> None:
     """
     app.secret_key = settings.secret_key
     app.config.update(
+        # A ceiling on the request body, enforced before anything reads it.
+        # Pydantic already caps the fields it validates -- a job posting at
+        # 12000 characters, notes at 2000 -- but it only gets to say so after
+        # Flask has buffered and JSON-parsed whatever arrived, so a 500 MB body
+        # was 500 MB of work for a 422. A megabyte is far more than the largest
+        # legitimate request here, which is a whole profile section in two
+        # languages.
+        MAX_CONTENT_LENGTH=MAX_BODY_BYTES,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=settings.cookie_secure,

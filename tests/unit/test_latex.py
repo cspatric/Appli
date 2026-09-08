@@ -13,6 +13,26 @@ from app.infrastructure.profile.yaml_profile import YamlProfile
 TEMPLATES = __import__('app.config', fromlist=['ROOT']).ROOT / 'templates'
 
 
+class HostileProfile:
+    """A ``ProfileReader`` whose header holds whatever a test puts there.
+
+    The header is user-editable through ``PUT /api/profile/header``, which takes
+    a ``dict[str, str]`` and validates nothing about the values -- so a test of
+    what the template does with a hostile one is testing a reachable input.
+    """
+
+    def __init__(self, **header: str) -> None:
+        self._header = {'name': 'Someone', 'title': 'Engineer', 'email': 'a@b.com',
+                        'phone': '+55 31 0', 'location': 'BH', 'website': 'example.com',
+                        'linkedin': 'linkedin.com/in/x', 'github': 'github.com/x', **header}
+
+    def header(self, language: str) -> dict[str, str]:
+        return dict(self._header)
+
+    def spoken_languages(self, language: str) -> list:
+        return []
+
+
 class TestEscaping:
     @pytest.mark.parametrize(('raw', 'expected'), [
         ('100%', r'100\%'),
@@ -74,6 +94,36 @@ class TestRendering:
 
         assert r'\input{/etc/passwd}' not in output
         assert r'\textbackslash{}input' in output
+
+    @pytest.mark.parametrize('field', ['website', 'linkedin', 'github'])
+    def test_a_hostile_link_cannot_become_a_command_either(self, settings, field):
+        r"""The contact links used to interpolate raw.
+
+        Only the visible label went through ``tex``; the \href target did not,
+        so a header field of ``x}{\input{/etc/passwd}{`` closed the group early
+        and the rest of it ran as LaTeX. Without ``-shell-escape`` that is not a
+        shell, but ``\openin`` still reads a file into the document -- and the
+        header is edited through the API, so the value is not the operator's.
+        """
+        hostile = 'x}{}\\newread\\f\\openin\\f=/etc/passwd \\read\\f to \\l \\closein\\f \\l{'
+        profile = HostileProfile(**{field: hostile})
+        output = LatexRenderer(settings, profile, TEMPLATES).render(ResumeContent(summary='s'), 'en')
+
+        assert '\\openin' not in output
+        assert '\\newread' not in output
+        # Dropped rather than escaped: an \href target is rebuilt by hyperref,
+        # so a backslash there would come back to life.
+        assert '\\href{}' in output
+
+    def test_a_real_link_still_reaches_the_document(self, settings):
+        # The guard is not allowed to cost the feature: the scheme lives in the
+        # template and the filter only accepts a full URL, so the two have to
+        # agree or every legitimate link renders empty.
+        output = LatexRenderer(
+            settings, HostileProfile(website='patricksilva.dev'), TEMPLATES,
+        ).render(ResumeContent(summary='s'), 'en')
+
+        assert '\\href{https://patricksilva.dev}' in output
 
     def test_section_labels_follow_the_requested_language(self, renderer, settings):
         assert 'Technical Skills' in renderer.render(ResumeContent(summary='s', skills=[

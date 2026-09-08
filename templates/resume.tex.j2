@@ -7,6 +7,16 @@
     break the compilation, and the template cannot become a way in for an
     arbitrary command.
 
+    Every interpolation takes a filter, and which one depends on where it
+    lands. Body text takes `tex`. Anything inside an \href target takes `url`,
+    which is a whitelist rather than an escape: `tex` would neutralise the
+    characters but hyperref undoes the backslashes and rebuilds the address, so
+    an escaped URL both breaks the link and hands the argument back its
+    meaning. The three contact links used to interpolate raw, escaping only the
+    visible label -- so a header field of `x}{\input{/etc/passwd}{` closed the
+    \href group early and ran as LaTeX. There is no unfiltered << >> in this
+    file, and there must not be one.
+
     Jinja's delimiters here are << >> and <% %>, because { and } are LaTeX
     syntax. What is left is a .tex file a TeX editor opens and compiles.
 
@@ -80,8 +90,8 @@
 
 {\centering
   {\Huge << header['name'] | tex >>}\par\vspace{4pt}
-  {\small << title | tex >> \textbar{} \href{https://<< header['website'] >>}{ << header['website'] | tex >> } \textbar{} \href{https://<< header['linkedin'] >>}{ << header['linkedin'] | tex >> }}\par
-  {\small << header['phone'] | tex >> \textbar{} << header['email'] | tex >> \textbar{} \href{https://<< header['github'] >>}{ << header['github'] | tex >> }}\par
+  {\small << title | tex >> \textbar{} \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> } \textbar{} \href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> }}\par
+  {\small << header['phone'] | tex >> \textbar{} << header['email'] | tex >> \textbar{} \href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> }}\par
 }
 
 \vspace{10pt}

@@ -142,6 +142,31 @@ class TestCallback:
         assert _safe_target('/resumes') == '/resumes'
         assert state
 
+    @pytest.mark.parametrize('target', [
+        # A special-scheme URL treats `\` exactly as `/`, so a browser reads
+        # `/\evil.example.com` as another origin while a check for `//` sees a
+        # path. This was the way through.
+        '/\\evil.example.com',
+        '/\\/evil.example.com',
+        # Browsers strip these before parsing, which puts `//` back after any
+        # check has already passed.
+        '/\tevil.example.com',
+        '/\nevil.example.com',
+        '/\r/evil.example.com',
+    ])
+    def test_nor_the_ways_around_it(self, target):
+        from app.presentation.http.auth_routes import _safe_target
+
+        assert _safe_target(target) == '/'
+
+    def test_and_a_real_path_still_survives(self):
+        from app.presentation.http.auth_routes import _safe_target
+
+        # The guard is not allowed to cost the feature it protects: a query
+        # string, a fragment and a percent-escape all belong in a landing spot.
+        assert _safe_target('/vagas?limit=5#top') == '/vagas?limit=5#top'
+        assert _safe_target('/%5Cnot-a-separator') == '/%5Cnot-a-separator'
+
 
 class TestAllowList:
     def test_an_address_off_the_list_cannot_sign_in(self, secured_settings, identity_provider, sign_in):

@@ -31,11 +31,25 @@ TAG = 'authentication'
 #: through a real login and comes out on somebody else's page.
 SAFE_PREFIX = '/'
 
+#: Characters that make a leading slash stop meaning "a path here".
+#:
+#: A backslash is the one that matters, and checking for `//` alone does not
+#: catch it. The URL standard says a special scheme treats `\` exactly as `/`,
+#: so Chrome and Firefox resolve `/\evil.com` into `http://evil.com` -- a path
+#: by this function's old reading, another origin by the browser's. Control
+#: characters are here for the same reason from the other direction: browsers
+#: strip tab, CR and LF from a URL before parsing it, which turns `/<tab>/x`
+#: back into `//x` after any check has already passed.
+UNSAFE_IN_PATH = frozenset('\\') | {chr(code) for code in range(0x21)} | {chr(0x7f)}
+
 
 def _safe_target(raw: str | None) -> str:
     candidate = (raw or '/').strip()
 
     if not candidate.startswith(SAFE_PREFIX) or candidate.startswith('//'):
+        return '/'
+
+    if UNSAFE_IN_PATH.intersection(candidate):
         return '/'
 
     return candidate

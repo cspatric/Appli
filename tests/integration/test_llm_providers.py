@@ -69,7 +69,7 @@ class TestBedrock:
     def test_it_asks_for_the_resume_as_a_tool_call(self, bedrock, llm):
         llm.bedrock_answer(CONTENT)
 
-        assert bedrock.structure('prompt', resume_schema()) == CONTENT
+        assert bedrock.structure('prompt', resume_schema()).payload == CONTENT
 
         tool = llm.recording.body['toolConfig']['tools'][0]['toolSpec']
         assert tool['name'] == TOOL_NAME
@@ -104,7 +104,7 @@ class TestBedrock:
         llm.statuses = [400]
         llm.bedrock_answer(CONTENT)
 
-        assert bedrock.structure('prompt', resume_schema()) == CONTENT
+        assert bedrock.structure('prompt', resume_schema()).payload == CONTENT
         assert llm.recording.count == 2
         assert llm.recording.body['toolConfig']['toolChoice'] == {'any': {}}
 
@@ -132,7 +132,7 @@ class TestBedrock:
         # object, fenced or prefaced.
         llm.bedrock_text('Here you go:\n```json\n{"title": "T", "summary": "S"}\n```')
 
-        assert bedrock.structure('prompt', resume_schema())['title'] == 'T'
+        assert bedrock.structure('prompt', resume_schema()).payload['title'] == 'T'
 
     def test_an_empty_answer_is_a_failure_with_the_reason_attached(self, bedrock, llm):
         llm.bedrock_text('', stop_reason='max_tokens')
@@ -173,7 +173,7 @@ class TestGemini:
     def test_it_sends_the_schema_in_the_field_gemini_understands(self, gemini, llm):
         llm.gemini_answer('{"title": "T", "summary": "S"}')
 
-        assert gemini.structure('prompt', resume_schema())['title'] == 'T'
+        assert gemini.structure('prompt', resume_schema()).payload['title'] == 'T'
 
         config = llm.recording.body['generationConfig']
         assert config['responseMimeType'] == 'application/json'

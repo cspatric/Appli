@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from app.domain.errors import AllProvidersFailed, ProviderError
+from app.domain.models import ModelUsage, ProviderAnswer
 from app.domain.resume_schema import TOOL_NAME, resume_schema, to_gemini_dialect
 from app.infrastructure.llm.chain import ProviderChain
 from app.infrastructure.llm.parsing import extract_json
@@ -29,7 +30,11 @@ class FakeProvider:
         if self.error is not None:
             raise self.error
 
-        return self.payload
+        return ProviderAnswer(
+            payload=self.payload,
+            usage=ModelUsage(provider=self._name, model='stub-model',
+                             input_tokens=100, output_tokens=50, latency_ms=5),
+        )
 
 
 class TestTolerantParsing:

@@ -106,9 +106,19 @@ class Settings:
     #: Where the real resume material lives.
     profile: Path = field(default_factory=lambda: Path(_text('PROFILE', str(ROOT / 'profile.yaml'))))
 
-    #: Generated resumes: the posting, the model's choice and the ``.tex``.
-    database: Path = field(
-        default_factory=lambda: Path(_text('DATABASE', str(ROOT / 'data' / 'resumes.sqlite')))
+    #: Postgres. Everything the application stores is in one database: the
+    #: profile, the generated resumes, the credit ledger, purchases and
+    #: unfinished sign-ins.
+    #:
+    #: A URL rather than a file path, and that is the whole shape of the move
+    #: off SQLite: the database is a service this process connects to, not a
+    #: file it owns. Two processes write here -- the API charges a credit while
+    #: a worker writes the generated content -- which is the case SQLite
+    #: serialises at the file and Postgres serialises at the row.
+    database_url: str = field(
+        default_factory=lambda: _text(
+            'DATABASE_URL', 'postgresql://resume:resume@localhost:5432/resume'
+        )
     )
 
     #: Each generation compiles in its own folder here, and is swept after a day.
@@ -251,6 +261,56 @@ class Settings:
     credits_enabled: bool | None = field(
         default_factory=lambda: None if not _text('CREDITS_ENABLED') else _flag('CREDITS_ENABLED', False)
     )
+
+    # --- Observability ---
+    #
+    # All optional, and off by default. Nothing here buffers, connects or
+    # retries unless an endpoint is configured: an application that traces into
+    # nowhere spends its own memory doing it.
+
+    #: The OTLP/HTTP collector. `docker compose up -d tempo grafana` publishes
+    #: this. Empty means no tracer provider is installed at all, and every span
+    #: in the codebase becomes the API's no-op.
+    otlp_endpoint: str = field(default_factory=lambda: _text('OTEL_EXPORTER_OTLP_ENDPOINT'))
+
+    #: What this process is called in a trace.
+    otlp_service_name: str = field(default_factory=lambda: _text('OTEL_SERVICE_NAME', 'appli'))
+
+    #: `api` or `worker`. They run the same code and the same graph, so a trace
+    #: that cannot tell them apart cannot answer "is the queue the slow part".
+    role: str = field(default_factory=lambda: _text('SERVICE_ROLE', 'api'))
+
+    #: Reported as `service.version` on every span.
+    version: str = field(default_factory=lambda: _text('SERVICE_VERSION', '1.0.0'))
+
+    #: Whether `/metrics` is published. On by default: it costs a counter
+    #: increment per request and it is the difference between knowing the
+    #: request rate and guessing at it.
+    metrics_enabled: bool = field(default_factory=lambda: _flag('METRICS_ENABLED', True))
+
+    # --- Retrieval ---
+    #
+    # Nothing here is required. Without a Pinecone key the whole profile goes
+    # into the prompt, which is what happened before retrieval existed: the
+    # application gets slower and more expensive per generation, not broken.
+
+    #: Pinecone. The free tier needs no card and covers this by orders of
+    #: magnitude -- 2 GB against roughly 400 KB of profile.
+    pinecone_api_key: str = field(default_factory=lambda: _text('PINECONE_API_KEY'))
+
+    #: The index name, or the literal ``memory`` to keep the vectors in this
+    #: process. ``memory`` is what lets the feature be seen working before
+    #: anybody has an account, and it is what the suite uses.
+    pinecone_index: str = field(default_factory=lambda: _text('PINECONE_INDEX', 'appli-profile'))
+
+    #: Where a serverless index is created, on first use.
+    pinecone_cloud: str = field(default_factory=lambda: _text('PINECONE_CLOUD', 'aws'))
+
+    pinecone_region: str = field(default_factory=lambda: _text('PINECONE_REGION', 'us-east-1'))
+
+    #: How many chunks a posting retrieves. Generous: this decides what the model
+    #: gets to choose from, not what goes in the resume.
+    retrieval_top_k: int = field(default_factory=lambda: _integer('RETRIEVAL_TOP_K', 16))
 
     #: Set behind HTTPS. A session cookie without it travels in clear text.
     cookie_secure: bool = field(default_factory=lambda: _flag('COOKIE_SECURE', False))

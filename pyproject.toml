@@ -1,0 +1,83 @@
+[project]
+name = "resume-builder"
+version = "1.0.0"
+description = "Reads a job posting and builds a resume for it"
+requires-python = ">=3.12"
+dependencies = [
+    "Flask==3.1.0",
+    "Jinja2==3.1.5",
+    "pydantic==2.13.5",
+    "PyYAML==6.0.2",
+    "httpx==0.28.1",
+    "PyJWT[crypto]==2.13.0",
+    "python-dotenv==1.0.1",
+    "gunicorn==23.0.0",
+]
+
+[project.optional-dependencies]
+# Only the MCP server needs this; the web application runs without it.
+mcp = ["mcp==2.2.0"]
+# The distributed queue. Without it the application falls back to threads, which
+# is the right default on a laptop and the wrong one behind a deploy.
+queue = ["celery[redis]>=5.4", "flower>=2.0"]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "pytest-benchmark>=5.1",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "openapi-spec-validator>=0.7",
+    "celery[redis]>=5.4",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# Spelled out rather than auto-discovered: this is an application, not a
+# library, and the flat layout would otherwise sweep `tests` and `evaluation`
+# into the distribution.
+packages = ["app", "evaluation"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers -q"
+markers = [
+    # Needs pdflatex or tectonic on the machine. Skipped, not failed, where
+    # there is none: a missing compiler is an environment fact, not a bug.
+    "latex: exercises a real LaTeX compilation",
+    # Benchmarks are measurements, not assertions. They run on demand
+    # (`pytest -m benchmark`) so a normal run stays fast.
+    "benchmark: measures how long something takes",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "I", "UP", "B", "S", "C4", "SIM", "RET"]
+ignore = [
+    # Assert is how a test states its expectation.
+    "S101",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests reach into private helpers on purpose, and hardcode credentials that
+# only exist inside the test process.
+"tests/*" = ["S105", "S106", "SLF001"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "evaluation"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+# Tests trade some rigour for readability; the application is what is checked.
+module = "tests.*"
+ignore_errors = true

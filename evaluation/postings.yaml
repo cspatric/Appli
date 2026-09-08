@@ -1,0 +1,73 @@
+# The postings the generator is measured against.
+#
+# Each case carries hand-written labels rather than ones derived from the posting
+# text: `expects` are the subjects a good resume for it has to mention, and
+# `rejects` are the ones it should have left out. The second half matters as much
+# as the first -- choosing means dropping, and a resume that mentions everything
+# chose nothing.
+#
+# The labels are deliberately few and obvious. An eval that demands fine guessing
+# measures the model's mood, not the quality of the choice.
+#
+# `rejects` only accepts a term that points at ONE item of the profile, and an
+# item that should have stayed out. This list had to be rewritten twice: "React"
+# also appears in a relevant Python project, and "Playwright" lives in a Laravel
+# project that the Laravel posting should bring in -- both flagged a bad choice
+# where the choice was right. The label that survives is the one that identifies
+# an item, not a subject.
+
+- name: backend-python-ai
+  language: en
+  expects: [FastAPI, RAG, PostgreSQL, observability, Docker]
+  # C++ and XML exist only in the Windows support internship: citing them in a
+  # senior Python advert means all four jobs went in without a choice being made.
+  # Laravel stayed out of the label because the profile's "Backend" family joins
+  # PHP and Python in one string, so it appears by construction.
+  rejects: [C++, XML]
+  posting: |
+    Senior Backend Engineer (Python) - AI Platform - Remote
+
+    Own Python services (FastAPI), design REST APIs, and build retrieval-augmented
+    generation pipelines over PostgreSQL/pgvector. You will be responsible for the
+    reliability of the model-facing services.
+
+    Requirements: 4+ years of Python in production, FastAPI or similar async
+    frameworks, LLMs in production (prompting, RAG, embeddings, evaluation),
+    PostgreSQL, Redis, Docker, AWS, observability practice (Prometheus, Grafana,
+    OpenTelemetry), CI/CD.
+
+    Nice to have: multi-tenant SaaS, event-driven architecture, cost optimization
+    of model calls.
+
+- name: fullstack-laravel
+  language: pt
+  expects: [Laravel, PHP, PostgreSQL, React]
+  # pgvector and Ollama exist only in ProfPlan, which is Python and AI: in a
+  # corporate Laravel role, bringing that project in is bringing the wrong material.
+  rejects: [pgvector, Ollama]
+  posting: |
+    Desenvolvedor Full-Stack PHP/Laravel - Hibrido em Belo Horizonte
+
+    Buscamos pessoa para evoluir e sustentar sistemas corporativos em Laravel,
+    com frontend em React e Inertia. O dia a dia envolve dashboards internos,
+    integracao com ERP, modelagem em PostgreSQL e revisao de codigo em par.
+
+    Requisitos: PHP moderno com Laravel, JavaScript/React, PostgreSQL ou MySQL,
+    Git, metodologias ageis. Desejavel: multitenancy, Docker, AWS.
+
+- name: data-engineer
+  language: en
+  expects: [Python, PostgreSQL, Docker, pipeline]
+  # Next.js exists only in the Frontend family and C++ only in the support
+  # internship: in a data role, both point at a section brought in out of inertia.
+  rejects: [Next.js, C++]
+  posting: |
+    Data Engineer - Remote
+
+    Build and operate the data pipelines that feed our reporting layer. You will
+    write Python jobs, model data in PostgreSQL, schedule asynchronous work, and
+    keep the pipelines observable with Prometheus and Grafana.
+
+    Requirements: strong Python, SQL and data modelling, Docker, CI/CD, and
+    experience operating scheduled jobs in production. Experience with LLM-based
+    enrichment is a differentiator.

@@ -1,0 +1,37 @@
+# Scrape config. Two jobs, and the API is the only one that publishes metrics
+# today -- the worker runs the same code but a Celery process serves no HTTP, so
+# its own counters would need a pushgateway to be seen. Its work shows up in the
+# traces and in `model_calls` instead, which is where a queued generation is
+# actually interesting.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    application: appli
+
+scrape_configs:
+  - job_name: appli-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['api:5000']
+        labels:
+          role: api
+
+  # The development server, running on the host rather than in the stack. This
+  # is the target that matters day to day: `flask run --debug` on :5000 with the
+  # compose stack behind it. A scrape failure here is normal and expected
+  # whenever that server is not running, which is why it is a separate job --
+  # `up{job="appli-dev"} == 0` must not look like the deployed API being down.
+  - job_name: appli-dev
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['host.docker.internal:5000']
+        labels:
+          role: dev
+
+  # Prometheus watching itself: the first question when a dashboard is empty is
+  # whether the scrape is working, and this is what answers it.
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']

@@ -1,0 +1,58 @@
+# Tempo, single-binary, local storage.
+#
+# Traces are not durable here and that is the right trade for this: they are
+# diagnostic, they answer "why was that request slow" within hours of it being
+# slow, and keeping a month of them would cost more than it is worth. The bill,
+# which does have to survive, is in Postgres.
+
+server:
+  http_listen_port: 3200
+  log_level: warn
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        # HTTP only. gRPC would be the faster choice and it is one more port,
+        # one more protocol and one more thing to misconfigure for a volume of
+        # spans that is nowhere near needing it.
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  # Flushed quickly, because the reason to look at a trace here is usually that
+  # something just happened. The default five minutes is a long time to wait to
+  # see the request you are staring at.
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: 48h
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+# Turns spans into RED metrics without the application counting anything, and
+# feeds the service graph. It writes them back into Prometheus, which is why
+# Prometheus runs with the remote-write receiver enabled.
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+  storage:
+    path: /var/tempo/generator/wal
+    remote_write:
+      - url: http://prometheus:9090/api/v1/write
+        send_exemplars: true
+  traces_storage:
+    path: /var/tempo/generator/traces
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics]

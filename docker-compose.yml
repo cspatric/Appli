@@ -93,6 +93,8 @@ services:
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
       RESULT_BACKEND: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      OTEL_SERVICE_NAME: appli
     env_file:
       - .env
     volumes:
@@ -123,6 +125,9 @@ services:
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
       RESULT_BACKEND: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      OTEL_SERVICE_NAME: appli
+      SERVICE_ROLE: worker
     env_file:
       - .env
     volumes:
@@ -137,6 +142,81 @@ services:
     stop_grace_period: 120s
     restart: unless-stopped
 
+  # --- Observability ----------------------------------------------------------
+  #
+  # Three stores, because the questions are three different shapes. Prometheus
+  # for rates and latency, where sampling is the right trade. Tempo for one
+  # request span by span, kept for two days because a trace answers "why was
+  # that slow" and nothing else. Postgres -- the application's own database --
+  # for the bill, because a bill has to be exact and has to group by account,
+  # and a time-series database can do neither.
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+      # Tempo's metrics generator writes span metrics back in here, which is
+      # what gives the graph nodes a latency distribution without the
+      # application measuring them.
+      - '--web.enable-remote-write-receiver'
+      - '--enable-feature=exemplar-storage'
+    ports:
+      - '9090:9090'
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    extra_hosts:
+      # So the `appli-dev` job can reach a Flask running on the host. Docker
+      # resolves this name on macOS and Windows on its own; on Linux it needs
+      # saying, and this is the line that says it.
+      - 'host.docker.internal:host-gateway'
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:2.7.1
+    command: ['-config.file=/etc/tempo.yml']
+    ports:
+      - '3200:3200'   # the query API Grafana reads
+      - '4318:4318'   # OTLP/HTTP, where the application sends spans
+    volumes:
+      - ./observability/tempo.yml:/etc/tempo.yml:ro
+      - tempo:/var/tempo
+    depends_on:
+      prometheus: { condition: service_started }
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    ports:
+      - '3000:3000'
+    environment:
+      # Anonymous admin, and this is a development stack. Anything reachable
+      # from outside a laptop needs a password here and a Postgres role with
+      # SELECT and nothing else -- the datasource connects with the
+      # application's own credentials, which can write.
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: 'true'
+      GF_USERS_DEFAULT_THEME: light
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor
+      POSTGRES_USER: ${POSTGRES_USER:-resume}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-resume}
+      POSTGRES_DB: ${POSTGRES_DB:-resume}
+    volumes:
+      # Provisioned from files, not clicked together. A dashboard is a diff in a
+      # pull request; `allowUiUpdates: false` is what stops a change made in the
+      # UI from surviving a restart and diverging from the repository.
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    depends_on:
+      prometheus: { condition: service_started }
+      tempo: { condition: service_started }
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+
   flower:
     # The visibility the thread pool never had: what is queued, what is running,
     # what failed and how many times it was retried.
@@ -148,6 +228,8 @@ services:
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
       RESULT_BACKEND: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      OTEL_SERVICE_NAME: appli
     depends_on:
       rabbitmq: { condition: service_healthy }
     restart: unless-stopped
@@ -155,4 +237,7 @@ services:
 volumes:
   rabbitmq:
   postgres:
+  prometheus:
+  tempo:
+  grafana:
   data:

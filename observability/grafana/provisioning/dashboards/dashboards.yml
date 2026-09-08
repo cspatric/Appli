@@ -1,0 +1,15 @@
+apiVersion: 1
+
+providers:
+  - name: appli
+    orgId: 1
+    folder: Appli
+    type: file
+    disableDeletion: false
+    # The dashboards are files in the repository, so a change to one is a diff
+    # in a pull request rather than a click somebody made in a UI at some point.
+    allowUiUpdates: false
+    updateIntervalSeconds: 20
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

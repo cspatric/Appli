@@ -1,0 +1,3 @@
+# Grafana reads every provisioning subdirectory on boot and logs an error for
+# each one that is missing. Nothing is provisioned here; the directory exists so
+# the startup log is quiet enough that a real error stands out in it.

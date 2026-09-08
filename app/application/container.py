@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from ..config import ROOT, Settings
 from ..domain.fidelity import ProfileFidelityChecker
+from ..domain.models import Resume
 from ..domain.ports import (
     ContentSelector,
     DocumentCompiler,
@@ -27,6 +28,7 @@ from ..domain.ports import (
     ResumeRepository,
 )
 from ..infrastructure.auth.registry import build_identity_providers
+from ..infrastructure.embeddings.bedrock import BedrockEmbedder
 from ..infrastructure.latex.compiler import LatexCompiler
 from ..infrastructure.latex.renderer import LatexRenderer
 from ..infrastructure.llm.factory import build_provider_chain
@@ -40,11 +42,13 @@ from ..infrastructure.persistence.postgres_repository import PostgresResumeRepos
 from ..infrastructure.profile.seed import seed_from_yaml
 from ..infrastructure.queue.thread_queue import ThreadGenerationQueue
 from ..infrastructure.rate_limit import InMemoryRateLimiter
+from ..infrastructure.vectors.factory import build_vector_store
 from .billing import LOCAL_OWNER, Billing
-from .content_selector import LlmContentSelector
 from .checkout import CheckoutService
 from .generate_resume import GenerateResume
 from .purchases import Purchases
+from .retrieval import Retrieval
+from .selection_graph import GraphContentSelector
 from .sign_in import SignIn
 
 TEMPLATE_FOLDER = ROOT / 'templates'
@@ -122,10 +126,29 @@ def build_services(settings: Settings | None = None) -> Services:
     renderer = LatexRenderer(settings, profile, TEMPLATE_FOLDER)
     compiler = LatexCompiler(settings)
 
-    selector = LlmContentSelector(
+    # Retrieval, and the two things it is made of. Built unconditionally: both
+    # report their own availability, and a Retrieval whose embedder has no key
+    # hands the whole profile through, which is what the prompt received before
+    # any of this existed.
+    embedder = BedrockEmbedder(settings)
+    retrieval = Retrieval(
+        profile=profile,
+        embedder=embedder,
+        store=build_vector_store(settings, embedder.dimensions),
+        top_k=settings.retrieval_top_k,
+    )
+
+    # Indexed on the way up rather than on the first generation. It is one
+    # embedding call for the whole profile and it means the first resume of the
+    # process is as well-informed as the hundredth -- and re-running it is an
+    # upsert, since chunk ids are derived from the rows.
+    retrieval.index_profile()
+
+    selector = GraphContentSelector(
         profile=profile,
         chain=build_provider_chain(settings),
         fidelity=ProfileFidelityChecker(profile),
+        retrieval=retrieval,
     )
     sign_in = SignIn(
         providers=build_identity_providers(settings),
@@ -158,7 +181,18 @@ def build_services(settings: Settings | None = None) -> Services:
         if resume and resume.owner:
             billing.refund(resume.owner, resume_id, note=f'Falhou: {failure}'[:120])
 
-    use_case = GenerateResume(repository, selector, renderer, compiler, on_failure=refund_on_failure)
+    def remember_posting(resume: Resume) -> None:
+        """The corpus this application accumulates about its own work."""
+        retrieval.index_posting(resume.id, resume.job_posting, resume.title, owner=resume.owner)
+
+    use_case = GenerateResume(
+        repository,
+        selector,
+        renderer,
+        compiler,
+        on_failure=refund_on_failure,
+        on_content=remember_posting,
+    )
 
     settings.output.mkdir(parents=True, exist_ok=True)
 

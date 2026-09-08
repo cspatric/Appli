@@ -3,7 +3,7 @@
 This module is the Dependency Inversion Principle made concrete: the use case
 in ``application/`` imports only from here, never from ``infrastructure/``. The
 arrows point inward -- high-level policy owns the interfaces, and the details
-(SQLite, httpx, Jinja, pdflatex, threads) implement them.
+(Postgres, httpx, Jinja, pdflatex, threads) implement them.
 
 They are ``Protocol`` rather than base classes on purpose. Structural typing
 means an adapter satisfies a port by having the right shape, so no

@@ -29,7 +29,7 @@ from typing import Any, Literal
 from ..domain.errors import PaymentFailed
 from ..domain.plans import Plan
 from ..infrastructure.payments.appmax import AppmaxClient, PixCharge
-from ..infrastructure.persistence.sqlite_purchases import SqlitePurchases
+from ..infrastructure.persistence.postgres_purchases import PostgresPurchases
 from .billing import Billing
 
 log = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ class Checkout:
 class CheckoutService:
     """Opens a payment and hands back whatever the buyer has to do next."""
 
-    def __init__(self, billing: Billing, payments: AppmaxClient, store: SqlitePurchases) -> None:
+    def __init__(self, billing: Billing, payments: AppmaxClient, store: PostgresPurchases) -> None:
         self._billing = billing
         self._payments = payments
         self._store = store

@@ -25,7 +25,7 @@ from typing import Any, Literal
 from ..domain.errors import PaymentFailed
 from ..domain.plans import Plan
 from ..infrastructure.payments.appmax import AppmaxClient
-from ..infrastructure.persistence.sqlite_purchases import SqlitePurchases
+from ..infrastructure.persistence.postgres_purchases import PostgresPurchases
 from .billing import Billing
 
 log = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ class StartedPurchase:
 class Purchases:
     """The credit side of buying a plan."""
 
-    def __init__(self, billing: Billing, payments: AppmaxClient, store: SqlitePurchases) -> None:
+    def __init__(self, billing: Billing, payments: AppmaxClient, store: PostgresPurchases) -> None:
         self._billing = billing
         self._payments = payments
         self._store = store

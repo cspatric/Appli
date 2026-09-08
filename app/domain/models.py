@@ -17,7 +17,7 @@ class ResumeStatus(str, Enum):  # noqa: UP042 - str-valued on purpose, see below
     """Where a generation stands.
 
     A ``str`` enum rather than ``StrEnum`` so the member compares equal to its
-    own value: the status crosses into SQLite, into JSON and into a Pydantic
+    own value: the status crosses into Postgres, into JSON and into a Pydantic
     ``Literal``, and each of those wants the plain string.
     """
 
@@ -89,7 +89,7 @@ class LoginAttempt:
     redirect_to: str
 
 
-class CreditReason(str, Enum):  # noqa: UP042 - str-valued, it crosses into SQLite and JSON
+class CreditReason(str, Enum):  # noqa: UP042 - str-valued, it crosses into Postgres and JSON
     """Why credits moved.
 
     Every movement has one, and it is stored rather than inferred. Six months

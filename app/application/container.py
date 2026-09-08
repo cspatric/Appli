@@ -31,17 +31,18 @@ from ..infrastructure.latex.compiler import LatexCompiler
 from ..infrastructure.latex.renderer import LatexRenderer
 from ..infrastructure.llm.factory import build_provider_chain
 from ..infrastructure.payments.appmax import AppmaxClient
-from ..infrastructure.persistence.sqlite_credits import SqliteCreditLedger
-from ..infrastructure.persistence.sqlite_login_store import SqliteLoginAttemptStore
-from ..infrastructure.persistence.sqlite_profile import SqliteProfileRepository
-from ..infrastructure.persistence.sqlite_purchases import SqlitePurchases
-from ..infrastructure.persistence.sqlite_repository import SqliteResumeRepository
+from ..infrastructure.persistence.postgres import Database
+from ..infrastructure.persistence.postgres_credits import PostgresCreditLedger
+from ..infrastructure.persistence.postgres_login_store import PostgresLoginAttemptStore
+from ..infrastructure.persistence.postgres_profile import PostgresProfileRepository
+from ..infrastructure.persistence.postgres_purchases import PostgresPurchases
+from ..infrastructure.persistence.postgres_repository import PostgresResumeRepository
 from ..infrastructure.profile.seed import seed_from_yaml
 from ..infrastructure.queue.thread_queue import ThreadGenerationQueue
 from ..infrastructure.rate_limit import InMemoryRateLimiter
-from .billing import Billing
-from .checkout import CheckoutService
+from .billing import LOCAL_OWNER, Billing
 from .content_selector import LlmContentSelector
+from .checkout import CheckoutService
 from .generate_resume import GenerateResume
 from .purchases import Purchases
 from .sign_in import SignIn
@@ -107,13 +108,20 @@ def build_services(settings: Settings | None = None) -> Services:
     """Wire everything together."""
     settings = settings or Settings()
 
-    profile = SqliteProfileRepository(settings.database)
+    # One pool for the process, opened here and shared by every store. Opening
+    # it now rather than lazily is what makes an unreachable database a startup
+    # failure instead of a 500 on the first request.
+    database = Database(settings.database_url)
+    database.start()
+
+    profile = PostgresProfileRepository(database)
 
     # The YAML file seeds the database once and is never read again.
     seed_from_yaml(profile, settings.profile)
-    repository = SqliteResumeRepository(settings.database, settings.running_timeout)
+    repository = PostgresResumeRepository(database, settings.running_timeout)
     renderer = LatexRenderer(settings, profile, TEMPLATE_FOLDER)
     compiler = LatexCompiler(settings)
+
     selector = LlmContentSelector(
         profile=profile,
         chain=build_provider_chain(settings),
@@ -121,7 +129,7 @@ def build_services(settings: Settings | None = None) -> Services:
     )
     sign_in = SignIn(
         providers=build_identity_providers(settings),
-        attempts=SqliteLoginAttemptStore(settings.database),
+        attempts=PostgresLoginAttemptStore(database),
         allowed_emails=settings.allowed_emails,
         attempt_ttl=settings.login_attempt_ttl,
     )
@@ -129,12 +137,19 @@ def build_services(settings: Settings | None = None) -> Services:
     # Credits mean nothing without an account to hold them, so they follow
     # sign-in unless the setting says otherwise.
     billing = Billing(
-        SqliteCreditLedger(settings.database),
+        PostgresCreditLedger(database),
         enabled=settings.credits_enabled if settings.credits_enabled is not None else sign_in.is_enabled,
     )
 
+    # An instance that meters without signing anybody in has exactly one
+    # account and no sign-in to hand it its welcome credits, so it gets them
+    # here. The ledger refuses a second grant, which makes this safe to run on
+    # every boot and in every worker.
+    if billing.is_enabled and not sign_in.is_enabled:
+        billing.welcome(LOCAL_OWNER)
+
     payments = AppmaxClient(settings)
-    purchase_store = SqlitePurchases(settings.database)
+    purchase_store = PostgresPurchases(database)
 
     def refund_on_failure(resume_id: int, failure: BaseException) -> None:
         """Nobody pays for a resume that never arrived."""

@@ -29,6 +29,19 @@ from dataclasses import dataclass
 
 #: What one generation costs us, in cents of BRL. Model call, compilation, and
 #: the overhead each generation is responsible for.
+#: What one generation costs us, in cents of BRL.
+#:
+#: This is the assumption the catalogue was priced against, and it is now
+#: measurable: `model_calls` stores the tokens of every call and the Billing
+#: dashboard divides. The first measurement came out at **6.6 cents**, against
+#: the 28 assumed here -- the estimate was 4.3x too pessimistic, which means
+#: every margin below is better than it claims rather than worse.
+#:
+#: It is deliberately not corrected to 6.6. A price built on the best number
+#: the vendors have ever charged is a price that breaks the first time a model
+#: gets more expensive or a posting comes in three times longer than average,
+#: and the retry cycle can double a generation's cost on its own. The gap is
+#: headroom, and the dashboard is what says whether it is still there.
 COST_PER_RESUME_CENTS = 28
 
 #: Given on sign-up, once. The cost of proving the product works — which, here,

@@ -9,6 +9,31 @@ jobs:
   check:
     runs-on: ubuntu-latest
 
+    # The suite talks to a real Postgres. It creates a schema per test and drops
+    # it afterwards, so isolation is the database's rather than a mock's -- which
+    # is the point, since the things worth testing here are an advisory lock, a
+    # partial unique index and a DELETE ... RETURNING. None of those exist in a
+    # fake.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: resume
+          POSTGRES_PASSWORD: resume
+          POSTGRES_DB: resume
+        ports:
+          - 5432:5432
+        # Without this the first test connects before the server finishes its
+        # first-boot initialisation.
+        options: >-
+          --health-cmd "pg_isready -U resume -d resume"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql://resume:resume@localhost:5432/resume
+
     steps:
       - uses: actions/checkout@v4
 
@@ -25,7 +50,7 @@ jobs:
              texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended poppler-utils
 
       - name: Install the project
-        run: pip install -e ".[dev,mcp]"
+        run: pip install -e ".[dev,mcp,rag,observability]"
 
       - name: Lint
         run: ruff check .
@@ -33,9 +58,10 @@ jobs:
       - name: Types
         run: mypy app evaluation
 
-      # No model is called anywhere in here: the suite is free and deterministic.
-      # Measuring the real model is `python -m evaluation`, which costs money and
-      # is run on demand.
+      # No model is called anywhere in here, embeddings included: the provider
+      # keys are pinned empty in the settings fixtures, so the suite cannot reach
+      # a vendor even on a machine that has credentials. Measuring the real model
+      # is `python -m evaluation`, which costs money and is run on demand.
       - name: Tests
         run: pytest -m "not benchmark" --cov=app --cov-report=term-missing --cov-fail-under=90
 

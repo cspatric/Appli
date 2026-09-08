@@ -37,6 +37,39 @@ services:
       retries: 10
     restart: unless-stopped
 
+  postgres:
+    # The database. Postgres 18 is the current major.
+    #
+    # It replaced SQLite for one reason that is not scale: two processes write
+    # here. The API charges a credit while a Celery worker writes the generated
+    # content, and SQLite serialises that at the file -- which is why it needed
+    # WAL and a busy timeout to stop answering "database is locked" at the worst
+    # moment. Postgres has row-level locking and a real advisory lock, which is
+    # what the credit ledger wanted all along.
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-resume}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-resume}
+      POSTGRES_DB: ${POSTGRES_DB:-resume}
+    ports:
+      - '5432:5432'
+    volumes:
+      # `/var/lib/postgresql`, not `/var/lib/postgresql/data`. The 18 image
+      # moved its data one level down into a major-version-specific
+      # subdirectory so that `pg_upgrade --link` does not have to cross a mount
+      # boundary. Mounting the old path still starts, warns, and then restarts
+      # in a loop.
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # The user and database are named explicitly. A bare `pg_isready` answers
+      # against the bootstrap superuser and passes while the first-boot
+      # initialisation is still running, which lets the API connect too early.
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-resume} -d ${POSTGRES_DB:-resume}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
   redis:
     # Results only. They are small, expire in an hour, and are read far more
     # often than they are written, which is the shape Redis is good at.
@@ -59,14 +92,17 @@ services:
       QUEUE_BACKEND: celery
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
       RESULT_BACKEND: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
     env_file:
       - .env
     volumes:
-      # Shared with the worker: the API records the intent and serves the PDF,
-      # the worker writes both. This is the seam where SQLite starts to strain,
-      # and where Postgres eventually belongs.
+      # Only the compiled PDFs now. The records themselves are in Postgres,
+      # which is what this shared mount used to be standing in for: the API
+      # serves a PDF the worker compiled, so the files are shared while the
+      # rows are simply committed.
       - data:/data
     depends_on:
+      postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
       redis: { condition: service_healthy }
     restart: unless-stopped
@@ -86,11 +122,13 @@ services:
       QUEUE_BACKEND: celery
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
       RESULT_BACKEND: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
     env_file:
       - .env
     volumes:
       - data:/data
     depends_on:
+      postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
       redis: { condition: service_healthy }
     # A deploy sends SIGTERM; with acks_late the message goes back to the queue
@@ -109,10 +147,12 @@ services:
     environment:
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
       RESULT_BACKEND: redis://redis:6379/0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
     depends_on:
       rabbitmq: { condition: service_healthy }
     restart: unless-stopped
 
 volumes:
   rabbitmq:
+  postgres:
   data:

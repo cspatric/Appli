@@ -39,8 +39,10 @@ RUN useradd --create-home --uid 1000 resume \
     && chown -R resume:resume /data /app
 USER resume
 
-ENV DATABASE=/data/resumes.sqlite \
-    OUTPUT=/data/compilations
+# Only the compiled PDFs live on the volume now. The records are in Postgres,
+# and DATABASE_URL comes from the compose file rather than being baked in: an
+# image with a database address in it is an image that only runs in one place.
+ENV OUTPUT=/data/compilations
 
 EXPOSE 5000
 

@@ -1,0 +1,138 @@
+"""The check that makes "do not invent anything" enforceable rather than hoped for."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.domain.fidelity import ProfileFidelityChecker, normalise, years_in
+from app.domain.models import ResumeContent
+from app.infrastructure.profile.yaml_profile import YamlProfile
+
+
+@pytest.fixture
+def checker(profile_path):
+    return ProfileFidelityChecker(YamlProfile(profile_path))
+
+
+def content(**overrides) -> ResumeContent:
+    base = {
+        'title': 'Backend Engineer',
+        'summary': 'A summary.',
+        'skills': [{'label': 'Backend', 'technologies': 'Python (FastAPI)'}],
+        'experience': [{'role': 'Acme | Back-End Engineer', 'period': 'Mar 2025 – Present', 'bullets': []}],
+        'projects': [],
+        'education': [],
+        'certificates': [],
+    }
+    base.update(overrides)
+
+    return ResumeContent(**base)
+
+
+class TestNormalisation:
+    def test_strips_accents_and_punctuation(self):
+        assert normalise('Formação Acadêmica!') == 'formacao academica'
+
+    def test_apostrophes_vanish_rather_than_splitting_a_word(self):
+        # The profile writes the curly one, models return the straight one. As
+        # spaces they gave "bachelor s" and "bachelors", and the correct name was
+        # flagged as an invention.
+        assert normalise("Bachelor's") == normalise('Bachelor’s') == 'bachelors'
+
+    def test_years_survive_a_translated_period(self):
+        assert years_in('Mar 2025 – Present') == {'2025'}
+        assert years_in('mar 2025 – atual') == {'2025'}
+
+
+class TestFaithfulContent:
+    def test_content_drawn_from_the_profile_raises_nothing(self, checker):
+        assert checker.check(content()) == []
+
+    def test_a_translated_period_is_not_an_invention(self, checker):
+        # Same period, other language. Demanding the exact string would call
+        # translation a lie.
+        findings = checker.check(content(
+            experience=[{'role': 'Acme | Engenheiro Back-End', 'period': 'mar 2025 – atual', 'bullets': []}]
+        ))
+
+        assert findings == []
+
+    def test_a_shortened_institution_name_is_accepted(self, checker):
+        findings = checker.check(content(
+            education=[{'course': 'Bachelor’s in Software Engineering',
+                        'institution': 'Test University', 'period': 'Jan 2024'}]
+        ))
+
+        assert findings == []
+
+    def test_a_technology_written_differently_is_accepted(self, checker):
+        # The profile says "PostgreSQL (and pgvector)".
+        findings = checker.check(content(
+            skills=[{'label': 'Databases', 'technologies': 'PostgreSQL (pgvector)'}]
+        ))
+
+        assert findings == []
+
+
+class TestInventedContent:
+    def test_an_unknown_company_is_caught(self, checker):
+        findings = checker.check(content(
+            experience=[{'role': 'Initech | Engineer', 'period': 'Mar 2025', 'bullets': []}]
+        ))
+
+        assert [f.field for f in findings] == ['experience[0].role']
+        assert 'no experience in the profile carries this company' in findings[0].reason
+
+    def test_a_stretched_period_is_caught(self, checker):
+        findings = checker.check(content(
+            experience=[{'role': 'Acme | Engineer', 'period': 'Mar 2019 – Present', 'bullets': []}]
+        ))
+
+        assert findings[0].field == 'experience[0].period'
+        assert '2019' in findings[0].reason
+
+    def test_an_invented_technology_is_caught(self, checker):
+        findings = checker.check(content(
+            skills=[{'label': 'Backend', 'technologies': 'Python (FastAPI), Kubernetes'}]
+        ))
+
+        assert [f.value for f in findings] == ['Kubernetes']
+
+    def test_a_short_invented_name_does_not_hide_inside_a_real_one(self, checker):
+        # By substring, "Go" matches "Django". Word-set matching is what stops
+        # an invented language from sailing through.
+        findings = checker.check(content(skills=[{'label': 'Backend', 'technologies': 'Go'}]))
+
+        assert [f.value for f in findings] == ['Go']
+
+    def test_an_unknown_project_is_caught(self, checker):
+        findings = checker.check(content(
+            projects=[{'name': 'Nebula | invented', 'period': 'Jun 2025', 'bullets': []}]
+        ))
+
+        assert findings[0].field == 'projects[0].name'
+
+    def test_a_link_not_in_the_profile_is_caught(self, checker):
+        findings = checker.check(content(
+            projects=[{'name': 'Orbit | scheduling', 'period': 'Jun 2025',
+                       'link': 'https://evil.example.com/x', 'bullets': []}]
+        ))
+
+        assert [f.field for f in findings] == ['projects[0].link']
+
+    def test_education_promoted_into_experience_is_caught(self, checker):
+        # The real regression: a model put a technical course in the experience
+        # section, as if the school had employed the candidate.
+        findings = checker.check(content(
+            experience=[{'role': 'Test University | Bachelor’s in Software Engineering',
+                         'period': 'Jan 2024', 'bullets': []}]
+        ))
+
+        assert findings and findings[0].field == 'experience[0].role'
+
+    def test_an_unknown_skill_family_is_caught(self, checker):
+        findings = checker.check(content(
+            skills=[{'label': 'Quantum Computing', 'technologies': 'Python (FastAPI)'}]
+        ))
+
+        assert [f.field for f in findings] == ['skills[0].label']

@@ -87,6 +87,16 @@ class YamlProfile:
     def path(self) -> Path:
         return self._path
 
+    def for_owner(self, owner: str | None) -> YamlProfile:
+        """Itself: a file holds one profile, and it belongs to whoever runs this.
+
+        Not an oversight and not a stub. This reader backs the evaluation suite
+        and the seed, both of which run against one file for one person. The
+        method exists so that everything downstream can bind a reader to an
+        account without asking which kind of reader it has.
+        """
+        return self
+
     def raw(self) -> dict[str, Any]:
         return _load(self._path)
 
@@ -101,10 +111,42 @@ class YamlProfile:
         """
         return {str(label): str(items) for label, items in (self.raw().get('skills') or {}).items()}
 
+    def roadmap(self) -> list[dict[str, Any]]:
+        """The learning path, if the file declares one.
+
+        Optional in the YAML: the file is the seed for a deployment, and a
+        deployment with no plan written down yet has an empty roadmap rather
+        than a broken one.
+        """
+        return [
+            {
+                'skill': str(step.get('skill') or ''),
+                'learned': bool(step.get('learned')),
+                'note': str(step.get('note') or ''),
+            }
+            for step in (self.raw().get('roadmap') or [])
+            if str(step.get('skill') or '').strip()
+        ]
+
     def spoken_languages(self, language: str) -> list[str]:
         declared = self.raw().get('languages') or {}
 
         return [str(line) for line in (declared.get(language) or declared.get('en') or [])]
+
+    def languages(self) -> list[dict[str, Any]]:
+        """The file's lines, as names with no level.
+
+        The YAML predates the split: it holds sentences like "Inglês: B2", and
+        pulling a level out of one here would mean guessing at the same colon
+        the migration guesses at, in a file that is a seed rather than a source
+        of truth. It comes across as a name; the level is set once in the page.
+        """
+        declared = self.raw().get('languages') or {}
+
+        return [
+            {'name': {code: str(line) for code in LANGUAGES}, 'level': ''}
+            for line in (declared.get('en') or [])
+        ]
 
     def material(self, language: str) -> ProfileMaterial:
         """The material the prompt receives: everything that really exists."""

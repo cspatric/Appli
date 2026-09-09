@@ -15,20 +15,37 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from dataclasses import replace
 from typing import Any
+from uuid import UUID
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, Response, jsonify, request, send_file
 from pydantic import ValidationError
 
 from ...application.billing import CREDITS_PER_RESUME
-from ...application.checkout import Buyer
+from ...application.checkout import Buyer, Card
+from ...application.import_posting import PostingNotVerified
+from ...application.read_posting import PostingUnreadable
 from ...config import LANGUAGES
-from ...domain.errors import InsufficientCredits, PaymentFailed
+from ...domain.errors import (
+    AddressNotAllowed,
+    FetchingUnavailable,
+    InsufficientCredits,
+    NotAJobPosting,
+    PageUnreachable,
+    PaymentFailed,
+)
 from ...domain.models import ResumeStatus
+from ...domain.photos import MAX_BYTES as MAX_PHOTO_BYTES
+from ...domain.photos import TOO_LARGE, TOO_SMALL, UNSUPPORTED, PhotoRefused, accept
 from ...domain.plans import PLANS, find_plan
 from ...domain.ports import EDITABLE_SECTIONS
+from ...domain.readiness import has_material
+from ...domain.referrals import link_for
+from ...domain.resume_templates import DEFAULT_TEMPLATE
 from .openapi import document
 from .schemas import (
+    AccountClosed,
     CheckoutRequest,
     CheckoutResponse,
     CheckoutStatus,
@@ -37,21 +54,39 @@ from .schemas import (
     ErrorResponse,
     GenerationAccepted,
     GenerationRequest,
+    ImportedPostingModel,
+    InvitedModel,
+    JobInsightModel,
+    Liveness,
     PlanList,
     PlanModel,
+    PostingImportRequest,
+    PostingReadingRequest,
     ProfileEntry,
     ProfileOverview,
     ProfileProject,
     ProfileSectionUpdate,
     PurchaseRequest,
     PurchaseResult,
+    ReferralSummaryModel,
     ResumeDetail,
     ResumeList,
     ResumeState,
     ResumeSummary,
+    ResumeTemplateModel,
+    RoadmapStep,
     SavedSection,
+    SpokenLanguage,
+    TemplateList,
 )
-from .security import current_identity, current_owner, login_required, services
+from .security import (
+    current_identity,
+    current_owner,
+    login_required,
+    require_user,
+    services,
+    sign_out,
+)
 
 log = logging.getLogger(__name__)
 
@@ -91,22 +126,150 @@ def _first_validation_message(error: ValidationError) -> str:
 )
 def profile_overview() -> Any:
     pieces = services()
+    # Bound to whoever is asking. These tables had no owner once, and one
+    # profile per deployment meant a new account opening this page saw the
+    # previous account's name, jobs and roadmap.
+    profile = pieces.profile.for_owner(current_owner())
     # The profile is multilingual; a page showing it should be able to ask for
     # the language it is displaying in.
     language = request.args.get('language', default='en')
     language = language if language in LANGUAGES else 'en'
-    material = pieces.profile.material(language)
+    material = profile.material(language)
 
     return jsonify(ProfileOverview(
-        header=pieces.profile.header(language),
-        skills=pieces.profile.skills(),
+        header=profile.header(language),
+        skills=profile.skills(),
+        # Resolved into the language being read, unlike the raw maps the editor
+        # posts back: this is the page's view, and a page shows one language.
+        languages=[
+            SpokenLanguage(
+                name=_in_language(row['name'], language),
+                level=str(row['level'] or ''),
+            )
+            for row in profile.languages()
+        ],
         experience=[ProfileEntry.model_validate(entry) for entry in material.experience],
         education=[ProfileEntry.model_validate(entry) for entry in material.education],
         courses=[ProfileEntry.model_validate(entry) for entry in material.courses],
         certificates=[ProfileEntry.model_validate(entry) for entry in material.certificates],
         projects=[ProfileProject.model_validate(entry) for entry in material.projects],
+        # Not from `material`: the roadmap is what somebody is learning, which
+        # is precisely the list a resume may not claim from. It travels with the
+        # profile because it is edited on the same screens, and it stops here.
+        roadmap=[RoadmapStep.model_validate(step) for step in profile.roadmap()],
         compiler_available=pieces.compiler.is_available(),
+        # What the generate page needs to know before it draws its first
+        # field: whether asking for a link is a question this server can
+        # answer, or whether it has to ask for the text.
+        link_import_available=pieces.import_posting.is_available,
     ).model_dump())
+
+
+#: Each way a file is refused, as a sentence and a status. 413 for a file over
+#: the limit and 415 for one that is not a picture: the two are different things
+#: to do about it, and "too big" told to somebody holding a PDF is a wrong
+#: answer that sends them to compress it.
+PHOTO_REFUSALS: dict[str, tuple[str, int]] = {
+    TOO_LARGE: (f'The image is larger than {MAX_PHOTO_BYTES // (1024 * 1024)} MB.', 413),
+    TOO_SMALL: ('The file is empty or incomplete.', 415),
+    UNSUPPORTED: ('Unsupported format. Send a PNG, JPEG or WebP.', 415),
+}
+
+
+@blueprint.get('/api/profile/photo')
+@login_required
+@document(
+    summary="The profile photograph",
+    description="""
+    The picture as bytes, from this origin. Not a link to the provider's avatar
+    host: that would have to be allowed by the content security policy, would
+    tell that host who is looking at what, and expires.
+
+    404 when there is none, which is what the page draws the fallback avatar on.
+    Cached privately for a short while and revalidated with an `ETag`: this is
+    on every screen, and it changes about once a year.
+    """,
+    tags=[TAG],
+    responses={200: None, 401: ErrorResponse, 404: ErrorResponse},
+)
+def profile_photo() -> Any:
+    photo = services().photos.get(current_owner())
+
+    if photo is None:
+        return _fail('This profile has no photo.', 404)
+
+    # The stamp, not the bytes: hashing an image on every request to avoid
+    # sending it is only worth it if the hash is cheaper than the send, and the
+    # row already carries the moment it last changed.
+    tag = f'"{photo.updated_at}"'
+
+    if request.headers.get('If-None-Match') == tag:
+        return Response(status=304)
+
+    answer = Response(photo.data, mimetype=photo.mime)
+    answer.headers['ETag'] = tag
+    # Private: it is one person's face, and a shared cache holding it would hand
+    # it to the next person through the same proxy.
+    answer.headers['Cache-Control'] = 'private, max-age=60, must-revalidate'
+
+    return answer
+
+
+@blueprint.post('/api/profile/photo')
+@login_required
+@document(
+    summary='Replace the profile photograph',
+    description="""
+    One `multipart/form-data` field named `file`. PNG, JPEG or WebP, up to 2 MB.
+
+    The type is read from the first bytes of the file and not from the request:
+    a browser sends whatever it likes in `Content-Type`, and SVG — a document
+    that can carry script — is refused for that reason rather than for its size.
+    """,
+    tags=[TAG],
+    responses={
+        204: None, 401: ErrorResponse, 413: ErrorResponse, 415: ErrorResponse,
+        422: ErrorResponse,
+    },
+)
+def replace_profile_photo() -> Any:
+    sent = request.files.get('file')
+
+    if sent is None:
+        return _fail('Send the file in the "file" field.', 422)
+
+    # One byte past the limit is enough to know it is over it, and it is what
+    # stops a large upload from being read into memory to be refused.
+    data = sent.read(MAX_PHOTO_BYTES + 1)
+
+    try:
+        photo = accept(data)
+    except PhotoRefused as refused:
+        # The sentence is worded here, from the reason. The rules are the
+        # domain's; what language the reader speaks is not.
+        return _fail(*PHOTO_REFUSALS[refused.reason])
+
+    services().photos.put(current_owner(), photo)
+
+    return Response(status=204)
+
+
+@blueprint.delete('/api/profile/photo')
+@login_required
+@document(
+    summary='Remove the profile photograph',
+    description="""
+    Back to the drawn avatar. A later sign-in through a provider may put its own
+    picture back, which is the point: removing is "I do not want this one", and
+    an account with no photograph is one the provider may still have a face for.
+    """,
+    tags=[TAG],
+    responses={204: None, 401: ErrorResponse},
+)
+def remove_profile_photo() -> Any:
+    services().photos.forget(current_owner())
+
+    return Response(status=204)
 
 
 @blueprint.put('/api/profile/<section>')
@@ -124,7 +287,7 @@ def profile_overview() -> Any:
     description does not delete its English.
 
     Sections: `header`, `skills`, `languages`, `experience`, `education`,
-    `courses`, `certificates`, `projects`.
+    `courses`, `certificates`, `projects`, `roadmap`.
     """,
     tags=[TAG],
     request=ProfileSectionUpdate,
@@ -149,12 +312,48 @@ def replace_profile_section(section: str) -> Any:
     if content is None:
         return _fail(f'This request carries nothing for {section!r}.', 422)
 
-    pieces.profile_editor.replace_section(section, content, language=language)
+    pieces.profile_editor.for_owner(current_owner()).replace_section(
+        section, content, language=language
+    )
 
     return jsonify(SavedSection(
         section=section,
         saved=len(content) if isinstance(content, (list, dict)) else 0,
     ).model_dump())
+
+
+def _in_language(raw: object, language: str) -> str:
+    """One translation out of a stored map, falling back rather than blanking.
+
+    A language added while reading Portuguese has only a `pt` entry, and showing
+    an English reader nothing would be worse than showing them "Inglês".
+    """
+    if not isinstance(raw, dict):
+        return str(raw or '')
+
+    for code in (language, 'en', *LANGUAGES):
+        found = raw.get(code)
+
+        if isinstance(found, str) and found.strip():
+            return found.strip()
+
+    return ''
+
+
+def _own_insight(insight_id: str | None, owner: str | None) -> int | None:
+    """The reading's internal key, if the reading belongs to this caller.
+
+    Takes the UUID a client sent and answers with the key the resume row
+    stores. Nothing when it is not theirs, which is the same answer as "no
+    reading" -- an id in a body is a value somebody can change, and a resume
+    pointing at somebody else's reading would leak that it exists.
+    """
+    if not insight_id:
+        return None
+
+    found = services().insights.find_public(insight_id, owner=owner)
+
+    return found.id if found else None
 
 
 def _section_content(section: str, payload: ProfileSectionUpdate) -> Any:
@@ -171,12 +370,313 @@ def _section_content(section: str, payload: ProfileSectionUpdate) -> Any:
         return None if payload.skills is None else [item.model_dump() for item in payload.skills]
 
     if section == 'languages':
-        return payload.languages
+        return None if payload.languages is None else [
+            item.model_dump() for item in payload.languages
+        ]
 
     if section == 'projects':
         return None if payload.projects is None else [item.model_dump() for item in payload.projects]
 
+    if section == 'roadmap':
+        return None if payload.roadmap is None else [item.model_dump() for item in payload.roadmap]
+
     return None if payload.entries is None else [item.model_dump() for item in payload.entries]
+
+
+@blueprint.delete('/api/account')
+@login_required
+@document(
+    summary='Close the signed-in account',
+    description="""
+    Deletes what belongs to the account: its resumes, with the postings and the
+    LaTeX in them, its ledger movements — the balance goes with them, and any
+    credits already bought are lost — and its payment records. Model calls keep
+    their token counts and lose their owner, so what a vendor charged this
+    deployment still adds up while no longer naming anybody.
+
+    The profile goes too — header, skills, spoken languages, every entry, every
+    project and the roadmap. Those rows are keyed by account, and they are the
+    most identifying material here.
+
+    The session is closed on the way out. There is no undo.
+    """,
+    tags=[TAG],
+    responses={200: AccountClosed, 401: ErrorResponse},
+)
+def close_account() -> Any:
+    # There used to be a 409 here for "an instance without sign-in", from when
+    # signing in was optional and this route could be reached by nobody in
+    # particular. Two things happened to it. A password account needs nothing
+    # configured, so every instance has accounts now; and the guard asked
+    # whether a *provider* was configured, which meant a real password account
+    # was told it did not exist. Behind `login_required` there is always
+    # somebody, so the answer is to ask who rather than whether.
+    closed = services().close_account(require_user().id)
+    sign_out()
+
+    return jsonify(AccountClosed(
+        resumes=closed.resumes,
+        credit_entries=closed.credit_entries,
+        purchases=closed.purchases,
+        model_calls=closed.model_calls,
+        profile_rows=closed.profile_rows,
+        photos=closed.photos,
+    ).model_dump())
+
+
+@blueprint.get('/api/templates')
+@document(
+    summary='The layouts a resume can be printed in',
+    description="""
+    They differ only in layout: the same chosen content, a different page. The
+    `code` is what `POST /api/resumes` takes and what the resume row remembers,
+    so a resume fetched again a year later comes out looking the way it did on
+    the day.
+
+    Read from the `resume_models` table, so a layout can be retired or reworded
+    without a deploy. The `.tex.j2` files themselves stay in the repository,
+    where a review can read them.
+
+    Public, like the plan catalogue: somebody deciding whether to sign up should
+    be able to see what they would get.
+    """,
+    tags=[TAG],
+    responses={200: TemplateList},
+)
+def list_templates() -> Any:
+    return jsonify(TemplateList(
+        default=DEFAULT_TEMPLATE,
+        templates=[
+            ResumeTemplateModel(
+                code=template.code,
+                name=template.name,
+                blurb=template.blurb,
+                preview=template.preview,
+            )
+            # From the table, not from the built-in list: what this deployment
+            # offers is what an operator left enabled in it.
+            for template in services().models.all()
+        ],
+    ).model_dump())
+
+
+@blueprint.get('/api/templates/<code>/example.svg')
+@login_required
+@document(
+    summary='One layout, as a picture of a finished page',
+    description="""
+    The layout rendered through the same template and compiled by the same
+    compiler that produces the finished article, then drawn as an SVG — so
+    choosing a layout is looking at a page rather than at a sketch of one.
+
+    **The person on it is fictional and the same for everybody.** A preview
+    built from the visitor's own profile showed a blank sheet to exactly the
+    people who had not filled one in yet, and read a name and a phone number to
+    answer a question about typography.
+
+    An SVG rather than a PDF: a PDF arrives wrapped in the browser's own viewer,
+    and on a phone frequently does not render inline at all. The vector is the
+    compiler's own output, sharp at any zoom, and roughly 8 KB gzipped.
+
+    No model runs. Cached on disk per layout and language, in a folder the
+    compiler sweeps daily. Answers 503 where there is no LaTeX or no Poppler,
+    which is what `compiler_available` reports on the profile.
+    """,
+    tags=[TAG],
+    responses={401: ErrorResponse, 404: ErrorResponse, 503: ErrorResponse},
+)
+def template_example(code: str) -> Any:
+    pieces = services()
+    template = pieces.models.find(code)
+
+    if template is None:
+        return _fail(f'{code!r} is not a template.', 404)
+
+    if not pieces.example.is_available:
+        return _fail('This server cannot build the example.', 503)
+
+    language = request.args.get('language', default='en')
+    language = language if language in LANGUAGES else 'en'
+
+    try:
+        # No owner: the example is one fictional resume, shared by every
+        # account, which is why it is cached once rather than per person.
+        path = pieces.example.path(template.code, language)
+    except Exception as failure:  # noqa: BLE001 - a preview must not 500 the page
+        log.warning('Could not build the %s example: %s', code, failure)
+
+        return _fail('Could not build the example for this template right now.', 503)
+
+    return send_file(
+        path,
+        mimetype='image/svg+xml',
+        as_attachment=False,
+        download_name=f'exemplo-{template.code}.svg',
+    )
+
+
+@blueprint.post('/api/postings/import')
+@login_required
+@document(
+    summary='Open a link and read the job posting out of the page',
+    description="""
+    Headless Chromium opens the address, and a cheap model is then asked one
+    narrow question about what came back: is this one specific vacancy, and if
+    so, which part of the page is the advert? The advert is returned copied
+    verbatim, with the page's navigation and banners removed.
+
+    **This step is strict, and it is the only place in this API that is.** The
+    posting gate in front of a generation fails *open* — text a person pasted is
+    text they were looking at, and an outage in the classifier must not refuse
+    paying work. Nothing here has that warrant: a browser pointed at a URL comes
+    back just as confidently from a list of eighty vacancies, a login wall, a
+    cookie notice or a 404. So this fails *closed*, and refuses three ways: the
+    model has to say yes, what it hands back has to be long enough to be an
+    advert, and the words in it have to actually be on the page — which is what
+    catches a model writing a plausible posting for a page that has none.
+
+    A refusal is a 422 carrying the classifier's own sentence about what the page
+    actually is, which is what the page shows before offering to paste instead.
+
+    **On what this server will open.** Only http and https, only standard ports,
+    and only hostnames that resolve to public addresses — checked before
+    navigating and again on every request the page makes, so a redirect cannot
+    reach a private network. Anything else is a 422.
+
+    The returned `job_posting` is editable before it is generated from. It came
+    out of a page nobody here controls, so treating it as final would be trusting
+    a stranger's markup with somebody's credit.
+    """,
+    tags=[TAG],
+    request=PostingImportRequest,
+    responses={
+        200: ImportedPostingModel,
+        401: ErrorResponse,
+        422: ErrorResponse,
+        429: ErrorResponse,
+        502: ErrorResponse,
+        503: ErrorResponse,
+    },
+)
+def import_posting() -> Any:
+    pieces = services()
+
+    try:
+        payload = PostingImportRequest.model_validate(request.get_json(silent=True) or {})
+    except ValidationError as error:
+        return _fail(_first_validation_message(error), 422)
+
+    if not pieces.import_posting.is_available:
+        return _fail(
+            'This server cannot open links. Paste the posting text.', 503
+        )
+
+    # The ceiling on this route -- a browser launch and a model call, both
+    # triggered by typing an address -- is in `throttling.py` with every other
+    # one. It used to be three lines here, which is why the routes nobody
+    # thought about had none.
+
+    try:
+        imported = pieces.import_posting(
+            payload.link, language=payload.language, owner=current_owner()
+        )
+    except (AddressNotAllowed, NotAJobPosting) as refused:
+        # The address is wrong, or the page is not a vacancy. Both are about
+        # what was submitted, and both are final until it changes.
+        return _fail(str(refused), 422)
+    except FetchingUnavailable as missing:
+        return _fail(str(missing), 503)
+    except PostingNotVerified as unverified:
+        # Fetched fine, could not be checked. Retryable, and deliberately not a
+        # 422: telling somebody their link is not a vacancy when the truth is
+        # that nothing could look at it is an argument they cannot win.
+        return _fail(str(unverified), 503)
+    except PageUnreachable as unreachable:
+        return _fail(str(unreachable), 502)
+
+    return jsonify(ImportedPostingModel.of(imported).model_dump())
+
+
+@blueprint.post('/api/postings/reading')
+@login_required
+@document(
+    summary='Read a posting with a cheap model, before paying to answer it',
+    description="""
+    One call to the price-ordered chain — Nova Lite first, the same chain the
+    posting gate uses — which reports what the role is, what it pays, and how
+    well the profile in this deployment fits it, scored 0 to 10.
+
+    It is stored and returned with an id. That is deliberate: the call costs
+    money, the answer is not deterministic, and the number somebody decided on
+    should not quietly change between being read and being acted on. Pass the id
+    back as `insight_id` when generating.
+
+    Nothing here reaches the resume. The generator receives the posting text, as
+    it always did, and remains unable to claim anything the profile does not
+    back.
+
+    A pay range is either quoted from the posting or estimated by the model, and
+    `pay_is_stated` is which. A page that shows both the same way is lying about
+    which one it has.
+    """,
+    tags=[TAG],
+    request=PostingReadingRequest,
+    responses={
+        200: JobInsightModel,
+        401: ErrorResponse,
+        422: ErrorResponse,
+        429: ErrorResponse,
+        503: ErrorResponse,
+    },
+)
+def read_posting() -> Any:
+    pieces = services()
+
+    try:
+        payload = PostingReadingRequest.model_validate(request.get_json(silent=True) or {})
+    except ValidationError as error:
+        return _fail(_first_validation_message(error), 422)
+
+    if not pieces.read_posting.is_available:
+        return _fail('No small model is configured on this server.', 503)
+
+    # Metered in `throttling.py`: a model call somebody can trigger by typing,
+    # so a form that fired one per keystroke would be a way to spend the
+    # deployment's money quickly.
+
+    try:
+        insight = pieces.read_posting(
+            payload.job_posting,
+            language=payload.language,
+            link=payload.link,
+            owner=current_owner(),
+        )
+    except PostingUnreadable as unreadable:
+        return _fail(str(unreadable), 503)
+
+    return jsonify(JobInsightModel.of(insight).model_dump())
+
+
+@blueprint.get('/api/postings/reading/<uuid:insight_id>')
+@login_required
+@document(
+    summary='One reading, as it was shown',
+    description="""
+    The stored reading, scoped to whoever owns it. What was on screen when
+    somebody decided to spend a credit, rather than what a model would answer
+    now.
+    """,
+    tags=[TAG],
+    responses={200: JobInsightModel, 401: ErrorResponse, 404: ErrorResponse},
+)
+def posting_reading(insight_id: UUID) -> Any:
+    pieces = services()
+    insight = pieces.insights.find_public(str(insight_id), owner=current_owner())
+
+    if insight is None:
+        return _fail('That reading does not exist.', 404)
+
+    return jsonify(JobInsightModel.of(insight).model_dump())
 
 
 @blueprint.post('/api/resumes')
@@ -191,6 +691,17 @@ def _section_content(section: str, payload: ProfileSectionUpdate) -> Any:
 
     In synchronous mode (`RESUME_BACKGROUND=false`) the answer already carries the
     settled status, and a failure arrives as a 500 with the reason.
+
+    `template` names the layout, from `GET /api/templates`; one this deployment
+    does not offer is a 422 rather than a quiet substitution. `insight_id` is the
+    reading the person was shown before deciding, and it is recorded with the
+    resume so the two can be looked at together afterwards.
+
+    **A reading answers once.** A second request carrying an `insight_id` that
+    already produced a resume is refused with 409 and the id of that resume,
+    rather than charged: a double-click, a refreshed tab and a retried request
+    all look like this, and each of them would spend a credit on a decision
+    somebody made once.
     """,
     tags=[TAG],
     request=GenerationRequest,
@@ -198,6 +709,7 @@ def _section_content(section: str, payload: ProfileSectionUpdate) -> Any:
         200: GenerationAccepted,
         401: ErrorResponse,
         402: ErrorResponse,
+        409: ErrorResponse,
         422: ErrorResponse,
         429: ErrorResponse,
         500: ErrorResponse,
@@ -215,9 +727,6 @@ def generate() -> Any:
     except ValidationError as error:
         return _fail(_first_validation_message(error), 422)
 
-    if not pieces.rate_limiter.allow(request.remote_addr or 'unknown'):
-        return _fail('Too many generations in a row. Try again shortly.', 429)
-
     owner = current_owner()
 
     # Checked before the record exists, so a refusal leaves nothing behind to
@@ -226,51 +735,131 @@ def generate() -> Any:
         pieces.billing.require_credit(owner)
     except InsufficientCredits as short:
         return jsonify(ErrorResponse(
-            error=f'Sem créditos. Saldo: {short.balance}. Escolha um plano para continuar.',
+            error=f'Out of credits. Balance: {short.balance}. Choose a plan to continue.',
         ).model_dump()), 402
+
+    # Nothing to build from is refused here, before the record and before the
+    # credit: with an empty profile the model is being asked to choose from
+    # nothing, and the two things it can return are a page with a name on it or
+    # an invention. See `domain/readiness.py`.
+    reader = pieces.profile.for_owner(owner)
+
+    if not has_material(reader.material(payload.language), reader.skills()):
+        # English, like every other message this API returns: the page that
+        # shows this to a person words it in whichever of the three languages
+        # they are reading, and does it in a dialog rather than a red line.
+        return _fail(
+            'This profile has nothing to build from. Add an experience, a '
+            'project or your skills before generating.',
+            422,
+        )
+
+    # One resume per reading. A second POST carrying the same `insight_id` is a
+    # double-click, a refreshed tab or a retried request — the decision was made
+    # once and the credit was spent once, and the honest answer is to point at
+    # what that decision already produced rather than to charge for it again.
+    #
+    # The screen disables its button for the same reason; this is the half that
+    # holds when the button is not the thing making the request.
+    reading = _own_insight(payload.insight_id, owner)
+
+    if reading is not None:
+        already = pieces.repository.for_insight(reading, owner=owner)
+
+        if already is not None:
+            # The public id, not the row's own number: this string is for a
+            # client to open the résumé with, and the internal one addresses
+            # nothing it can reach.
+            return jsonify(ErrorResponse(
+                error=(
+                    f'This vacancy has already been answered, as resume '
+                    f'{already.public_id}. Open it, or read the posting again to '
+                    'generate another.'
+                ),
+            ).model_dump()), 409
 
     # The real title comes from the model; until then, something recognisable in
     # the history list.
     first_line = re.split(r'[\r\n]', payload.job_posting, maxsplit=1)[0].strip() or 'Resume'
 
-    resume_id = pieces.repository.create(
+    # A template this deployment does not offer is refused rather than silently
+    # swapped: somebody chose a layout, and quietly printing another one is a
+    # worse answer than saying the choice did not arrive.
+    if pieces.models.find(payload.template) is None:
+        return _fail(f'{payload.template!r} is not a template.', 422)
+
+    created = pieces.repository.create(
         title=first_line[:120],
         language=payload.language,
         job_posting=payload.job_posting,
         notes=payload.notes,
         owner=owner,
+        template=payload.template,
+        # Already checked to be theirs: an id in a body is a number somebody can
+        # change, and a resume pointing at somebody else's reading would leak
+        # the fact that it exists.
+        insight_id=reading,
     )
 
     # Charged on request rather than on delivery: this is the moment the queue
     # accepts work and the model call becomes inevitable. A failure refunds it.
     try:
-        pieces.billing.charge(owner, resume_id)
+        pieces.billing.charge(owner, created.id)
     except InsufficientCredits as short:
         # Lost a race with another tab. The record is marked rather than deleted,
         # so the history shows what happened instead of a gap.
-        pieces.repository.mark(resume_id, ResumeStatus.FAILED, error='Sem créditos.')
+        pieces.repository.mark(created.id, ResumeStatus.FAILED, error='Out of credits.')
 
         return jsonify(ErrorResponse(
-            error=f'Sem créditos. Saldo: {short.balance}.',
+            error=f'Out of credits. Balance: {short.balance}.',
         ).model_dump()), 402
 
     if pieces.settings.background:
-        pieces.queue.submit(resume_id)
+        pieces.queue.submit(created.id)
 
-        return jsonify(GenerationAccepted(id=resume_id, status='running').model_dump())
+        # The client is answered with the UUID and polls with it; the queue was
+        # handed the key, because that is what every row inside points at.
+        return jsonify(GenerationAccepted(id=created.public_id, status='running').model_dump())
 
-    pieces.queue.run_now(resume_id)
-    resume = pieces.repository.find(resume_id)
+    pieces.queue.run_now(created.id)
+    resume = pieces.repository.find(created.id)
     failed = resume is not None and resume.status is ResumeStatus.FAILED
 
     return (
         jsonify(GenerationAccepted(
-            id=resume_id,
+            id=created.public_id,
             status=resume.status.value if resume else 'failed',
             error=resume.error if resume else 'The record disappeared.',
         ).model_dump()),
         500 if failed else 200,
     )
+
+
+@blueprint.get('/healthz')
+@document(
+    summary='Liveness',
+    description="""
+    Is this process up and serving? The cheapest route here: no session, no
+    database, no model — a check that touched Postgres would turn a slow query
+    into a restart loop, which is the outage a health check exists to prevent.
+    """,
+    tags=['operations'],
+    responses={200: Liveness},
+)
+def liveness() -> Any:
+    """Is this process up and serving?
+
+    Deliberately the cheapest thing in the application: no session, no database,
+    no model. That is what a liveness check is for -- it answers "is this
+    container worth sending traffic to", and a check that touches Postgres turns
+    a slow query into a restart loop, which is the outage a health check was
+    supposed to prevent.
+
+    Readiness is a different question and is not answered here. The application
+    migrates on boot and only then binds, so a process that answers this has
+    already finished the part that could fail.
+    """
+    return jsonify(Liveness(status='ok', version=services().settings.version).model_dump()), 200
 
 
 @blueprint.get('/api/plans')
@@ -330,6 +919,49 @@ def credit_balance() -> Any:
     ).model_dump())
 
 
+@blueprint.get('/api/referrals')
+@login_required
+@document(
+    summary='The invite link, and who has used it',
+    description="""
+    The code is minted the first time this is read rather than at registration:
+    most accounts never open this page, and a code per account would be a write
+    and a unique index entry for a feature they will not use.
+
+    `rewarded` and `pending` are shown apart on purpose. They are the difference
+    between "nobody is clicking" and "they click and do not buy", which are two
+    problems with nothing in common.
+    """,
+    tags=['billing'],
+    responses={200: ReferralSummaryModel, 401: ErrorResponse},
+)
+def referrals() -> Any:
+    pieces = services()
+    owner = current_owner()
+
+    if owner is None:
+        return _fail('Entre para ter um link de indicação.', 401)
+
+    summary = pieces.referrals.summary(owner)
+
+    return jsonify(ReferralSummaryModel(
+        code=summary.code,
+        # Built from the configured origin rather than from the request. A link
+        # made out of the Host header is a link an attacker can point at their
+        # own domain by sending one request with a forged header, and this one
+        # is meant to be copied and shared.
+        link=link_for(summary.code, pieces.settings.oidc_redirect_base),
+        reward=summary.reward,
+        rewarded=summary.rewarded,
+        pending=summary.pending,
+        earned=summary.earned,
+        invited=[
+            InvitedModel(name=one.name, joined_at=one.joined_at, rewarded_at=one.rewarded_at)
+            for one in summary.invited
+        ],
+    ).model_dump())
+
+
 @blueprint.post('/api/credits/purchase')
 @login_required
 @document(
@@ -345,7 +977,12 @@ def credit_balance() -> Any:
     """,
     tags=['billing'],
     request=PurchaseRequest,
-    responses={200: PurchaseResult, 401: ErrorResponse, 404: ErrorResponse, 422: ErrorResponse},
+    responses={
+        200: PurchaseResult, 401: ErrorResponse, 404: ErrorResponse, 422: ErrorResponse,
+        # The provider refused or could not be reached. A gateway failure,
+        # not the caller's -- and the client retries this one.
+        502: ErrorResponse,
+    },
 )
 def purchase() -> Any:
     pieces = services()
@@ -362,7 +999,7 @@ def purchase() -> Any:
         return _fail(f'{payload.plan!r} is not a plan that can be bought.', 404)
 
     if not pieces.billing.is_enabled or owner is None:
-        return _fail('Esta instância não cobra créditos.', 422)
+        return _fail('This instance does not charge credits.', 422)
 
     identity = current_identity() or {}
 
@@ -373,7 +1010,7 @@ def purchase() -> Any:
         # for an operator, so it is logged and not repeated to the buyer.
         log.warning('Could not start a purchase of %s: %s', plan.code, failure)
 
-        return _fail('Não consegui abrir o checkout agora. Tente de novo em alguns minutos.', 502)
+        return _fail('Could not open the checkout right now. Try again in a few minutes.', 502)
 
     return jsonify(PurchaseResult(
         plan=started.plan,
@@ -396,9 +1033,10 @@ def purchase() -> Any:
     string and an expiry, and the buyer never leaves the page. Poll
     `/api/checkout/{purchase_id}` while they pay.
 
-    **Card** answers `redirect` and a `checkout_url` for the provider's hosted
-    page. The card number never reaches this server — taking one would put it in
-    PCI scope to sell a PDF.
+    **Card** is charged here too, from the token Appmax JS produced in the
+    browser: the answer is `paid` or `refused` and the buyer never leaves. The
+    card number never reaches this server — the page sends the pan and the CVV
+    straight to the provider and posts back only a single-use token.
 
     With no merchant credentials configured, both fulfil immediately and say so.
     """,
@@ -428,27 +1066,45 @@ def open_checkout() -> Any:
         return _fail(f'{payload.plan!r} is not a plan that can be bought.', 404)
 
     if not pieces.billing.is_enabled or owner is None:
-        return _fail('Esta instância não cobra créditos.', 422)
+        return _fail('This instance does not charge credits.', 422)
 
     buyer = Buyer(
         name=payload.name or identity.get('name', ''),
         email=payload.email or identity.get('email', ''),
         phone=payload.phone,
         document=payload.document,
-        ip=_buyer_ip(),
+        # What Appmax JS saw, when the page sent it. The provider requires the
+        # buyer's address for its fraud score, and behind a proxy the connecting
+        # address is the proxy's -- so the browser's reading wins, and the
+        # connection is the fallback for a client that did not run the script.
+        ip=payload.ip.strip() or _buyer_ip(),
     )
 
-    if payload.method == 'pix' and not buyer.digits_document:
-        # Appmax asks for it, and a Pix opened without one fails at the provider
-        # with a message written for an operator rather than a buyer.
-        return _fail('O Pix precisa do CPF.', 422)
+    if not buyer.digits_document:
+        # Appmax asks for it on both paths -- the card payment carries the
+        # holder's document -- and a checkout opened without one fails at the
+        # provider with a message written for an operator rather than a buyer.
+        return _fail('This payment needs the buyer\'s CPF.', 422)
+
+    if payload.method == 'card' and not payload.card_token.strip():
+        return _fail(
+            'This card was not tokenised. The page has to run Appmax JS and send the '
+            'token it produces.',
+            422,
+        )
 
     try:
-        checkout = pieces.checkout.open(owner=owner, plan=plan, method=payload.method, buyer=buyer)
+        checkout = pieces.checkout.open(
+            owner=owner,
+            plan=plan,
+            method=payload.method,
+            buyer=buyer,
+            card=Card(token=payload.card_token, installments=payload.installments),
+        )
     except PaymentFailed as failure:
         log.warning('Could not open a %s checkout for %s: %s', payload.method, plan.code, failure)
 
-        return _fail('Não consegui abrir o pagamento agora. Tente de novo em alguns minutos.', 502)
+        return _fail('Could not open the payment right now. Try again in a few minutes.', 502)
 
     return jsonify(CheckoutResponse(
         purchase_id=checkout.purchase_id,
@@ -461,12 +1117,12 @@ def open_checkout() -> Any:
         pix_code=checkout.pix_code,
         pix_expires_at=checkout.pix_expires_at,
         order_id=checkout.order_id,
-        checkout_url=checkout.checkout_url,
+        order_status=checkout.order_status,
         message=checkout.message,
     ).model_dump())
 
 
-@blueprint.get('/api/checkout/<int:purchase_id>')
+@blueprint.get('/api/checkout/<uuid:purchase_id>')
 @login_required
 @document(
     summary='Whether a payment has arrived',
@@ -479,7 +1135,7 @@ def open_checkout() -> Any:
     tags=['billing'],
     responses={200: CheckoutStatus, 401: ErrorResponse},
 )
-def checkout_status(purchase_id: int) -> Any:
+def checkout_status(purchase_id: UUID) -> Any:
     pieces = services()
     owner = current_owner()
 
@@ -487,7 +1143,7 @@ def checkout_status(purchase_id: int) -> Any:
         return jsonify(CheckoutStatus(status='unknown').model_dump())
 
     return jsonify(CheckoutStatus.model_validate(
-        pieces.checkout.status(owner, purchase_id)
+        pieces.checkout.status(owner, str(purchase_id))
     ).model_dump())
 
 
@@ -525,7 +1181,7 @@ def list_resumes() -> Any:
     ).model_dump())
 
 
-@blueprint.get('/api/resumes/<int:resume_id>/state')
+@blueprint.get('/api/resumes/<uuid:resume_id>/state')
 @login_required
 @document(
     summary='Where a generation stands',
@@ -536,8 +1192,8 @@ def list_resumes() -> Any:
     tags=[TAG],
     responses={200: ResumeState, 401: ErrorResponse, 404: ErrorResponse},
 )
-def resume_state(resume_id: int) -> Any:
-    resume = services().repository.find(resume_id, owner=current_owner())
+def resume_state(resume_id: UUID) -> Any:
+    resume = services().repository.find_public(str(resume_id), owner=current_owner())
 
     if resume is None:
         return _fail('Resume not found.', 404)
@@ -545,7 +1201,7 @@ def resume_state(resume_id: int) -> Any:
     return jsonify(ResumeState.of(resume).model_dump())
 
 
-@blueprint.get('/api/resumes/<int:resume_id>')
+@blueprint.get('/api/resumes/<uuid:resume_id>')
 @login_required
 @document(
     summary='One whole generation',
@@ -553,16 +1209,42 @@ def resume_state(resume_id: int) -> Any:
     tags=[TAG],
     responses={200: ResumeDetail, 401: ErrorResponse, 404: ErrorResponse},
 )
-def resume_detail(resume_id: int) -> Any:
-    resume = services().repository.find(resume_id, owner=current_owner())
+def resume_detail(resume_id: UUID) -> Any:
+    pieces = services()
+    resume = pieces.repository.find_public(str(resume_id), owner=current_owner())
 
     if resume is None:
         return _fail('Resume not found.', 404)
 
-    return jsonify(ResumeDetail.of(resume).model_dump())
+    # `?language=` picks a translation. The resume itself is written once, in the
+    # language it was asked for; the other two are said again afterwards by a
+    # cheaper model and stored beside it. A language with no translation gets
+    # the original rather than an error — the document exists, and refusing to
+    # show it because it is not in Spanish yet would be absurd.
+    # Read before the swap below: `written` is the language the resume was
+    # generated in, and after a translation is put in place `resume.language` is
+    # the one being *shown*. Conflating the two makes the list of what exists
+    # name the same language twice.
+    written = resume.language
+    asked = request.args.get('language', default=written)
+    # Allowlisted like every other language parameter on this surface. It only
+    # reaches a lookup today, but a query string that flows into anything should
+    # arrive as one of three known values, not as whatever was typed.
+    wanted = asked if asked in LANGUAGES else written
+
+    if wanted != written:
+        found = pieces.translations.find(resume.id, wanted)
+
+        if found is not None:
+            content, latex = found
+            resume = replace(resume, content=content, latex=latex, language=wanted)
+
+    return jsonify(ResumeDetail.of(
+        resume, languages=[written, *pieces.translations.languages(resume.id)],
+    ).model_dump())
 
 
-@blueprint.get('/api/resumes/<int:resume_id>.pdf')
+@blueprint.get('/api/resumes/<uuid:resume_id>.pdf')
 @login_required
 @document(
     summary='Download the PDF',
@@ -575,12 +1257,30 @@ def resume_detail(resume_id: int) -> Any:
     responses={200: None, 401: ErrorResponse, 404: ErrorResponse},
     produces='application/pdf',
 )
-def resume_pdf(resume_id: int) -> Any:
+def resume_pdf(resume_id: UUID) -> Any:
     pieces = services()
-    resume = pieces.repository.find(resume_id, owner=current_owner())
+    resume = pieces.repository.find_public(str(resume_id), owner=current_owner())
 
     if resume is None:
         return _fail('Resume not found.', 404)
+
+    wanted = request.args.get('language', default=resume.language)
+    translated = (
+        pieces.translations.find(resume.id, wanted) if wanted != resume.language else None
+    )
+
+    if translated is not None:
+        # A translation is a different document, so it is compiled from its own
+        # stored LaTeX. Not cached against the resume's token: that one belongs
+        # to the original, and one token cannot point at two PDFs.
+        _, latex = translated
+
+        return send_file(
+            pieces.compiler.compile(latex),
+            mimetype='application/pdf',
+            as_attachment=False,
+            download_name=f'{_file_name(resume.title)}-{wanted}.pdf',
+        )
 
     path = pieces.compiler.find_pdf(resume.token)
 
@@ -589,7 +1289,7 @@ def resume_pdf(resume_id: int) -> Any:
             return _fail('This resume never became a file.', 404)
 
         path = pieces.compiler.compile(resume.latex)
-        pieces.repository.update(resume_id, token=path.parent.name)
+        pieces.repository.update(resume.id, token=path.parent.name)
 
     return send_file(
         path,

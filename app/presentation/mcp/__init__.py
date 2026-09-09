@@ -1,4 +1,4 @@
-"""The MCP surface: the resume builder as a tool inside an assistant.
+"""The MCP surface: Appli as a tool inside an assistant.
 
 Only ``run`` is re-exported. Lifting the ``MCPServer`` instance up here too would
 shadow the ``server`` submodule that defines it -- ``from app.presentation.mcp

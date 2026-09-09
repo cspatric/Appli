@@ -17,7 +17,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from ...domain.models import Resume, ResumeContent
+from ...domain.models import CreditReason, ImportedPosting, JobInsight, Resume, ResumeContent
+from ...domain.resume_templates import DEFAULT_TEMPLATE
 
 Language = Literal['pt', 'en', 'es']
 Status = Literal['running', 'ready', 'failed']
@@ -39,6 +40,187 @@ class GenerationRequest(BaseModel):
         description='An extra instruction from the person applying.',
         examples=['Lean on the observability work.'],
     )
+    template: str = Field(
+        default=DEFAULT_TEMPLATE,
+        description='Which layout to print it in. See `GET /api/templates`.',
+        examples=['classic'],
+    )
+    insight_id: str | None = Field(
+        default=None,
+        description=(
+            'UUID of the reading this posting was shown with, from '
+            '`POST /api/postings/reading`. Optional, and recorded on the resume when given.'
+        ),
+    )
+
+
+class ResumeTemplateModel(BaseModel):
+    """One layout on offer."""
+
+    code: str
+    name: str
+    blurb: str = Field(description='One line: what the layout is for.')
+    preview: str = Field(description='Which shape the picker sketches: centered, dense, accent.')
+
+
+class TemplateList(BaseModel):
+    """The layouts this deployment can print."""
+
+    default: str
+    templates: list[ResumeTemplateModel] = Field(default_factory=list)
+
+
+class PostingImportRequest(BaseModel):
+    """A link to open, so its posting can be read out of the page."""
+
+    link: str = Field(
+        min_length=4,
+        max_length=2000,
+        description=(
+            'The address of one job posting. `https://` is assumed when no scheme is '
+            'given. Only http and https on their standard ports, and only hosts that '
+            'resolve to the public internet -- see `AddressNotAllowed`.'
+        ),
+        examples=['https://boards.greenhouse.io/acme/jobs/4123456'],
+    )
+    language: Language = Field(
+        default='en', description='Language the refusal reason is written in.'
+    )
+
+
+class ImportedPostingModel(BaseModel):
+    """One job posting, lifted out of the page it was published on."""
+
+    link: str = Field(description='The address that was opened, normalised.')
+    final_url: str = Field(description='Where it ended up, after any redirects.')
+    title: str = Field(description='The role, as the posting names it.')
+    company: str = Field(description='The hiring company, when the page says.')
+    job_posting: str = Field(
+        description=(
+            'The advert, copied out of the page with its navigation and banners removed. '
+            'This is what to send back as `job_posting` when generating -- it is editable '
+            'first, because the page it came from is not under anybody\'s control.'
+        )
+    )
+    provider: str = Field(default='', description='Which model read the page.')
+
+    @classmethod
+    def of(cls, imported: ImportedPosting) -> ImportedPostingModel:
+        return cls(
+            link=imported.link,
+            final_url=imported.final_url,
+            title=imported.title,
+            company=imported.company,
+            job_posting=imported.job_posting,
+            provider=imported.provider,
+        )
+
+
+class PostingReadingRequest(BaseModel):
+    """A posting to read before deciding whether to spend a credit on it."""
+
+    job_posting: str = Field(
+        min_length=40,
+        max_length=12000,
+        description='The full text of the posting, pasted as it is.',
+    )
+    link: str = Field(
+        default='',
+        max_length=500,
+        description='Where the posting was found. Kept with the reading; never fetched.',
+    )
+    language: Language = Field(default='en', description='Language to answer in.')
+
+
+class SkillGap(BaseModel):
+    """Something the posting asks for that the profile does not show.
+
+    The reason is the useful half. A list of missing words is a list anybody
+    could write; what earns its place on the page is why *this* one is worth
+    learning for *this* profile — what it builds on and what it opens.
+    """
+
+    skill: str
+    why: str = Field(default='', description='Empty when the model did not say.')
+
+
+class InsightReading(BaseModel):
+    """One reading's prose, in one language."""
+
+    summary: str = ''
+    seniority: str = ''
+    arrangement: str = ''
+
+
+class JobInsightModel(BaseModel):
+    """What a cheap model read out of a posting, and how it scored the fit.
+
+    None of it reaches the resume. The generator gets the posting text, as it
+    always did, and can still only claim what the profile backs — so a role this
+    reading calls a good match is not a role the resume may say was held.
+    """
+
+    id: str = Field(description='UUID. Send it back as `insight_id` when generating.')
+    title: str
+    company: str = ''
+    summary: str = ''
+    seniority: str = ''
+    arrangement: str = Field(default='', description='Remote, hybrid or on-site, when stated.')
+    pay_low: float = Field(default=0, description='0 when there was nothing to state or estimate.')
+    pay_high: float = 0
+    pay_currency: str = ''
+    pay_period: str = Field(default='', description='month, year or hour.')
+    pay_is_stated: bool = Field(
+        default=False,
+        description=(
+            'True when the posting itself gives the numbers; false when they are the '
+            "model's estimate of the market rate. The page has to say which."
+        ),
+    )
+    provider: str = Field(default='', description='Which model answered.')
+    language: str = Field(
+        default='en',
+        description=(
+            'Which language the reading was written in. Every other entry of `readings` '
+            'is a translation of it, made afterwards by a cheaper model.'
+        ),
+    )
+    readings: dict[str, InsightReading] = Field(
+        default_factory=dict,
+        description=(
+            'The same reading in each interface language, keyed by `pt`, `en`, `es`. One '
+            'of them — the one `language` names — is what the model wrote; the others are '
+            'translations of it, bought separately and cheaply, so a language that could '
+            'not be translated is simply absent. Fall back to the flat fields when a code '
+            'is missing: that is what a reading made before any of this existed has.'
+        ),
+    )
+    link: str = ''
+    created_at: str = ''
+
+    @classmethod
+    def of(cls, insight: JobInsight) -> JobInsightModel:
+        return cls(
+            id=insight.public_id,
+            title=insight.title,
+            company=insight.company,
+            readings={
+                code: InsightReading.model_validate(reading)
+                for code, reading in (insight.readings or {}).items()
+            },
+            summary=insight.summary,
+            seniority=insight.seniority,
+            arrangement=insight.arrangement,
+            pay_low=insight.pay_low,
+            pay_high=insight.pay_high,
+            pay_currency=insight.pay_currency,
+            pay_period=insight.pay_period,
+            pay_is_stated=insight.pay_is_stated,
+            provider=insight.provider,
+            language=insight.language,
+            link=insight.link,
+            created_at=insight.created_at,
+        )
 
 
 class FidelityFindingModel(BaseModel):
@@ -47,6 +229,38 @@ class FidelityFindingModel(BaseModel):
     field: str = Field(description='Path of the offending field, e.g. `skills[3].technologies`.')
     value: str = Field(description='What the model wrote there.')
     reason: str = Field(description='Why the profile does not support it.')
+
+
+class ResumeAnnotation(BaseModel):
+    """Why one part of the finished resume reads the way it does.
+
+    Commentary, not content: it makes no claim about the candidate, which is why
+    the fidelity check leaves it alone. It is shown beside the PDF, next to the
+    section it is about.
+    """
+
+    section: str = Field(description='summary, skills, experience, projects, education…')
+    anchor: str = Field(default='', description='A short quote from that section, to point at.')
+    keywords: list[str] = Field(default_factory=list, description="The posting's own words this answers.")
+    note: str
+
+
+class CoverageArea(BaseModel):
+    """One axis of the radar: what the posting asks, and what the profile shows.
+
+    Two numbers rather than one because the useful picture is where they differ.
+    A single "fit per area" score would be the match score cut into pieces, and
+    a chart of it says nothing the number above it did not.
+
+    It rides on the generated content rather than on the cheap posting reading,
+    and that is a pricing decision: the reading runs on every keystroke of a
+    pasted advert, and six scored areas on each of those is a bill nobody agreed
+    to. This is produced by the call a credit pays for.
+    """
+
+    area: str = Field(description="The area, at most three words, in the resume's language.")
+    required: int = Field(default=0, ge=0, le=10, description='How hard the posting leans on it.')
+    covered: int = Field(default=0, ge=0, le=10, description='How much the profile shows of it.')
 
 
 class ResumeContentModel(BaseModel):
@@ -60,6 +274,38 @@ class ResumeContentModel(BaseModel):
     education: list[dict[str, str]] = Field(default_factory=list)
     certificates: list[dict[str, str]] = Field(default_factory=list)
     rationale: str = Field(default='', description='Why the model prioritised what it did.')
+    annotations: list[ResumeAnnotation] = Field(
+        default_factory=list,
+        description='Why each part reads the way it does, shown beside the page it is about.',
+    )
+    match_score: int = Field(
+        default=0, ge=0, le=10,
+        description=(
+            'How the profile fits this posting, 0 to 10. It used to come back from the '
+            'cheap posting reading; it is decided by the generation now, because judging '
+            'a candidate needs their profile in the prompt and that call runs for free '
+            'on every keystroke of a pasted advert.'
+        ),
+    )
+    match_summary: str = Field(default='', description='One sentence on why that score.')
+    strengths: list[str] = Field(
+        default_factory=list,
+        description='Up to four things the profile already covers that this posting asks for.',
+    )
+    gaps: list[SkillGap] = Field(
+        default_factory=list,
+        description='What the posting asks for that the profile does not show, and why it is worth closing.',
+    )
+    coverage: list[CoverageArea] = Field(
+        default_factory=list,
+        description=(
+            'Four to six areas, each scored for what the posting asks and what the '
+            'profile shows, drawn as a radar under the finished page. Empty on a resume '
+            'generated before this existed, and on one where the model gave fewer than '
+            'three usable areas — the page draws no chart rather than a triangle '
+            'pretending to be a reading.'
+        ),
+    )
     provider: str = Field(default='', description='Which model produced this content.')
     findings: list[FidelityFindingModel] = Field(
         default_factory=list,
@@ -74,7 +320,7 @@ class ResumeContentModel(BaseModel):
 class GenerationAccepted(BaseModel):
     """The request was recorded. Generation happens outside it."""
 
-    id: int
+    id: str = Field(description='UUID. Poll /api/resumes/{id}/state with it.')
     status: Status = Field(description='`running` in background mode, already settled in synchronous mode.')
     error: str | None = None
 
@@ -82,7 +328,10 @@ class GenerationAccepted(BaseModel):
 class ResumeState(BaseModel):
     """Where a generation stands. What the page polls."""
 
-    id: int
+    id: str = Field(
+        description='UUID. The internal key is never published: a sequential id in a '
+                    'URL invites walking the range and publishes how many exist.',
+    )
     status: Status
     title: str
     error: str | None = None
@@ -94,7 +343,7 @@ class ResumeState(BaseModel):
         running = resume.is_running
 
         return cls(
-            id=resume.id,
+            id=resume.public_id,
             status=resume.status.value,
             title=resume.title,
             error=resume.error,
@@ -106,7 +355,10 @@ class ResumeState(BaseModel):
 class ResumeDetail(BaseModel):
     """A whole generation, the posting that asked for it included."""
 
-    id: int
+    id: str = Field(
+        description='UUID. The internal key is never published: a sequential id in a '
+                    'URL invites walking the range and publishes how many exist.',
+    )
     status: Status
     title: str
     language: Language
@@ -115,11 +367,24 @@ class ResumeDetail(BaseModel):
     latex: str
     content: ResumeContentModel
     error: str | None = None
+    template: str = Field(default=DEFAULT_TEMPLATE, description='Which layout it was printed in.')
+    insight_id: str | None = Field(
+        default=None,
+        description='UUID of the reading this was decided from, when there was one.',
+    )
+    languages: list[str] = Field(
+        default_factory=list,
+        description=(
+            'Which languages this resume can be read in: the one it was written in first, '
+            'then the translations that exist. `?language=` on this route and on the PDF '
+            'picks one.'
+        ),
+    )
 
     @classmethod
-    def of(cls, resume: Resume) -> ResumeDetail:
+    def of(cls, resume: Resume, languages: list[str] | None = None) -> ResumeDetail:
         return cls(
-            id=resume.id,
+            id=resume.public_id,
             status=resume.status.value,
             title=resume.title,
             language=resume.language,  # type: ignore[arg-type]
@@ -128,28 +393,36 @@ class ResumeDetail(BaseModel):
             latex=resume.latex,
             content=ResumeContentModel.of(resume.content),
             error=resume.error,
+            template=resume.template,
+            insight_id=resume.insight_public_id,
+            languages=languages or [resume.language],
         )
 
 
 class ResumeSummary(BaseModel):
     """One line in the history list."""
 
-    id: int
+    id: str = Field(
+        description='UUID. The internal key is never published: a sequential id in a '
+                    'URL invites walking the range and publishes how many exist.',
+    )
     title: str
     language: str
     status: Status
     created_at: str = Field(description="Formatted in the reader's timezone.")
     findings: int = Field(description='How many claims do not line up with the profile.')
+    template: str = DEFAULT_TEMPLATE
 
     @classmethod
     def of(cls, resume: Resume) -> ResumeSummary:
         return cls(
-            id=resume.id,
+            id=resume.public_id,
             title=resume.title,
             language=resume.language,
             status=resume.status.value,
             created_at=resume.created_display,
             findings=len(resume.content.findings),
+            template=resume.template,
         )
 
 
@@ -182,6 +455,19 @@ class ProfileProject(BaseModel):
     link: str = ''
 
 
+class RoadmapStep(BaseModel):
+    """One skill on the learning path, and whether it has been learned.
+
+    Not resume material. A step may name something nobody has yet, so this list
+    is read by the roadmap page and by nothing that builds a resume — the
+    generator may only claim what the rest of the profile can back.
+    """
+
+    skill: str
+    learned: bool = Field(default=False, description='Whether this one is done.')
+    note: str = Field(default='', description='Where it belongs, or what it is for.')
+
+
 class ProfileOverview(BaseModel):
     """What exists in the profile and may enter a resume.
 
@@ -193,12 +479,31 @@ class ProfileOverview(BaseModel):
 
     header: dict[str, str]
     skills: dict[str, str]
+    languages: list[SpokenLanguage] = Field(
+        default_factory=list,
+        description=(
+            'What the person speaks, and how well. The name is in the language the '
+            'profile was asked for; the level is a code and is the same in all three.'
+        ),
+    )
     experience: list[ProfileEntry] = Field(default_factory=list)
     education: list[ProfileEntry] = Field(default_factory=list)
     courses: list[ProfileEntry] = Field(default_factory=list)
     certificates: list[ProfileEntry] = Field(default_factory=list)
     projects: list[ProfileProject] = Field(default_factory=list)
+    roadmap: list[RoadmapStep] = Field(
+        default_factory=list,
+        description='The learning path. Shown to a reader, never given to a model.',
+    )
     compiler_available: bool = Field(description='False when this machine has no LaTeX installed.')
+    link_import_available: bool = Field(
+        default=False,
+        description=(
+            'Whether `POST /api/postings/import` can work here: a browser is installed and '
+            'a small model is configured. False means the posting has to be pasted, and the '
+            'page should ask for the text rather than offer a link field that cannot work.'
+        ),
+    )
 
 
 class SignInProviderModel(BaseModel):
@@ -216,6 +521,25 @@ class AuthProviderList(BaseModel):
     providers: list[SignInProviderModel] = Field(default_factory=list)
 
 
+#: Deliberately loose. A pattern cannot decide whether an address exists, and a
+#: strict one rejects valid addresses that do -- the check that matters is
+#: whether mail arrives, which this application does not perform either. So it
+#: refuses the shapes that are certainly not addresses and lets the rest through.
+EMAIL = r'^[^@\s]+@[^@\s]+\.[^@\s]+$'
+
+#: Eight characters, matching ``accounts.MINIMUM_PASSWORD``. Declared here as
+#: well so the form is refused at the boundary with a field error instead of
+#: reaching the use case and coming back as a 403.
+MINIMUM_PASSWORD = 8
+
+
+class Liveness(BaseModel):
+    """What the health check answers. Deliberately says nothing about state."""
+
+    status: Literal['ok']
+    version: str = Field(description='The build serving this request.')
+
+
 class SessionResponse(BaseModel):
     """The caller's session."""
 
@@ -223,6 +547,96 @@ class SessionResponse(BaseModel):
     authenticated: bool
     email: str | None = None
     name: str | None = None
+    has_password: bool = Field(
+        default=False,
+        description='False for an account that has only ever arrived through a provider.',
+    )
+    needs_onboarding: bool = Field(
+        default=False,
+        description='Never answered the opening questions, and never skipped them.',
+    )
+
+
+class SignUpRequest(BaseModel):
+    """A new account, by email and password."""
+
+    email: str = Field(pattern=EMAIL, max_length=254, examples=['voce@exemplo.com'])
+    name: str = Field(default='', max_length=120, description='How the person is addressed.')
+    password: str = Field(
+        min_length=MINIMUM_PASSWORD,
+        # A ceiling, not for security -- scrypt does not care -- but because
+        # hashing a megabyte of paste is a free way to tie up a worker.
+        max_length=200,
+    )
+    ref: str = Field(
+        default='',
+        max_length=32,
+        description=(
+            'A referral code, from the `?ref=` on the link that brought them here. '
+            'Ignored when it is unknown, malformed or their own: a bad code makes '
+            'a visitor with no referrer, never a refused registration.'
+        ),
+    )
+
+
+class SignInRequest(BaseModel):
+    """An existing account's credentials."""
+
+    email: str = Field(max_length=254, examples=['voce@exemplo.com'])
+    password: str = Field(min_length=1, max_length=200)
+
+
+class PasswordForgotRequest(BaseModel):
+    """An address to send a reset link to."""
+
+    email: str = Field(max_length=254, examples=['voce@exemplo.com'])
+    language: Language = Field(
+        default='pt', description='Which language to write the message in.'
+    )
+
+
+class PasswordResetRequest(BaseModel):
+    """A token from the emailed link, and the password to set with it."""
+
+    token: str = Field(min_length=16, max_length=200, description='From the `?token=` on the link.')
+    password: str = Field(min_length=MINIMUM_PASSWORD, max_length=200)
+
+
+class PasswordChangeRequest(BaseModel):
+    """A new password for the signed-in account.
+
+    `current` is required when the account already has a password and must be
+    omitted — it is ignored either way — when it does not. An account that
+    signed in through a provider has no old password to prove, and the session
+    is what proves who is asking.
+    """
+
+    current: str = Field(default='', max_length=200)
+    password: str = Field(min_length=MINIMUM_PASSWORD, max_length=200)
+
+
+class PasswordState(BaseModel):
+    """What the account page needs to draw the password block."""
+
+    has_password: bool = Field(description='Whether this account can sign in with a password.')
+    can_email: bool = Field(
+        description=(
+            'Whether this deployment can send a reset link. False means the recovery '
+            'form is not offered, because no message would arrive.'
+        )
+    )
+
+
+class Accepted(BaseModel):
+    """A request taken, with nothing to report back about it.
+
+    Used by the reset request, which answers the same way for an address that
+    has an account and one that does not: told apart, it would be a way to find
+    out who has signed up here.
+    """
+
+    ok: bool = True
+    message: str = Field(default='', description='A sentence meant for a person to read.')
 
 
 class SkillFamily(BaseModel):
@@ -230,6 +644,29 @@ class SkillFamily(BaseModel):
 
     label: str
     technologies: str = ''
+
+
+#: The Common European Framework's six levels, in order. The same six strings
+#: in every language, which is why a level is not part of the translated name.
+CEFR = ('A1', 'A2', 'B1', 'B2', 'C1', 'C2')
+
+
+class SpokenLanguage(BaseModel):
+    """One language somebody speaks, and how well.
+
+    The name is text they type, so it is translated like every other written
+    field; the level is a code, so it is not. Keeping the two apart is what
+    makes "add a language and pick A1 to C2" a form rather than a sentence to
+    compose and parse back.
+
+    `level` is not restricted to `CEFR`. The profiles that exist say things like
+    "Nativo", which is not a CEFR level and is a true thing somebody wrote about
+    themselves; refusing it to tidy a dropdown would be losing data to a menu.
+    The page offers the six and keeps whatever else it finds.
+    """
+
+    name: str = Field(description='The language, in the interface language being edited.')
+    level: str = Field(default='', max_length=24, examples=list(CEFR))
 
 
 class ProfileSectionUpdate(BaseModel):
@@ -245,12 +682,13 @@ class ProfileSectionUpdate(BaseModel):
 
     header: dict[str, str] | None = None
     skills: list[SkillFamily] | None = None
-    languages: dict[str, list[str]] | None = None
+    languages: list[SpokenLanguage] | None = None
     entries: list[ProfileEntry] | None = Field(
         default=None,
         description='For experience, education, courses and certificates.',
     )
     projects: list[ProfileProject] | None = None
+    roadmap: list[RoadmapStep] | None = None
 
 
 class SavedSection(BaseModel):
@@ -286,7 +724,14 @@ class CreditEntryModel(BaseModel):
 
     id: int
     amount: int = Field(description='Negative for a generation, positive for anything that adds.')
-    reason: Literal['welcome', 'purchase', 'generation', 'refund', 'adjustment']
+    # The enum itself, not a hand-copied union of its values. It was written
+    # out by hand and drifted: `referral` was added to `CreditReason` and to
+    # the ledger and never here, so the first reward anybody earned made
+    # `GET /api/credits` answer 500 for that account -- permanently, because the
+    # row does not go away. Deriving it means a new reason cannot break the
+    # endpoint that reports it, and the OpenAPI enum stays generated from one
+    # place.
+    reason: CreditReason
     note: str = ''
     resume_id: int | None = None
     created_at: str
@@ -299,6 +744,34 @@ class CreditBalance(BaseModel):
     balance: int | None = Field(default=None, description='Null when metering is off.')
     credits_per_resume: int
     history: list[CreditEntryModel] = Field(default_factory=list)
+
+
+class InvitedModel(BaseModel):
+    """One person who accepted an invitation."""
+
+    name: str = Field(
+        description=(
+            "Their name, or the first part of their address when they gave none. "
+            "Never the whole address: this list is other people, shown to somebody "
+            "who only knows they clicked a link."
+        ),
+    )
+    joined_at: str
+    rewarded_at: str = Field(
+        default='', description='When the referrer was paid. Empty while they have not bought.'
+    )
+
+
+class ReferralSummaryModel(BaseModel):
+    """The invite page."""
+
+    code: str = Field(description='This account\'s code. Minted the first time this is read.')
+    link: str = Field(description='The URL to share, built from the deployment\'s own origin.')
+    reward: int = Field(description='Credits the referrer gets, per friend who buys.')
+    rewarded: int = Field(description='Friends who have bought.')
+    pending: int = Field(description='Friends who signed up and have not bought yet.')
+    earned: int = Field(description='Credits this account has been paid for referrals.')
+    invited: list[InvitedModel] = Field(default_factory=list)
 
 
 class PurchaseRequest(BaseModel):
@@ -326,30 +799,63 @@ class CheckoutRequest(BaseModel):
     plan: str = Field(description='The plan code, from /api/plans.')
     method: Literal['pix', 'card'] = Field(
         default='pix',
-        description='`pix` is charged here; `card` opens the provider\'s hosted page.',
+        description='Both are charged here. Neither sends the buyer anywhere else.',
     )
     name: str = Field(default='', max_length=120)
     email: str = Field(default='', max_length=200, description='Defaults to the signed-in address.')
     phone: str = Field(default='', max_length=30)
-    document: str = Field(default='', max_length=20, description='CPF. Pix asks for it.')
+    document: str = Field(default='', max_length=20, description='CPF. Both methods ask for it.')
+
+    card_token: str = Field(
+        default='',
+        max_length=200,
+        description=(
+            'For `card`: the single-use token Appmax JS produced in the browser. '
+            'A card number is never accepted on this endpoint — the pan and the CVV '
+            'go from the page straight to the provider and never reach this server.'
+        ),
+    )
+    installments: int = Field(
+        default=1,
+        ge=1,
+        le=12,
+        description='For `card`. Ask /api/plans and the provider what each one costs first.',
+    )
+    ip: str = Field(
+        default='',
+        max_length=45,
+        description=(
+            'The buyer address Appmax JS reported. The provider scores it, and it '
+            'is not the same as the address this request arrived from when there '
+            'is a proxy in between. Falls back to the connecting address.'
+        ),
+    )
 
 
 class CheckoutResponse(BaseModel):
     """What the buyer has to do next."""
 
-    purchase_id: int
+    purchase_id: str = Field(description='UUID. Poll /api/checkout/{purchase_id} with it.')
     plan: str
     credits: int
     cents: int
     method: Literal['pix', 'card']
-    status: Literal['pix_pending', 'redirect', 'fulfilled']
+    status: Literal['pix_pending', 'paid', 'refused', 'fulfilled'] = Field(
+        description=(
+            '`pix_pending` waits for the QR code to be paid; `paid` and `refused` are '
+            'a card settling in the page; `fulfilled` is an instance with no payment '
+            'provider configured, which grants the credits and charges nothing.'
+        )
+    )
 
     pix_qrcode: str = Field(default='', description='Base64 PNG of the QR code.')
     pix_code: str = Field(default='', description='The copy-and-paste string.')
     pix_expires_at: str = ''
     order_id: str = ''
 
-    checkout_url: str = Field(default='', description='Where to send the browser for a card.')
+    order_status: str = Field(
+        default='', description="The provider's own word for the order after a card charge."
+    )
     message: str = ''
 
 
@@ -358,6 +864,30 @@ class CheckoutStatus(BaseModel):
 
     status: Literal['paid', 'awaiting_payment', 'unknown']
     balance: int | None = None
+
+
+class AccountClosed(BaseModel):
+    """What closing an account deleted.
+
+    Counted rather than silent: somebody who has just asked for their data to
+    go is owed a number, and a page that says "done" with nothing behind it is
+    the same page whether or not anything happened.
+    """
+
+    resumes: int = Field(description='Resumes deleted, with their postings and LaTeX.')
+    credit_entries: int = Field(description='Ledger movements deleted. The balance went with them.')
+    purchases: int = Field(description='Payment records deleted.')
+    model_calls: int = Field(
+        description='Model calls whose owner was cleared. The token counts stay, for the books.',
+    )
+    profile_rows: int = Field(
+        default=0,
+        description='Profile rows deleted: the header, skills, languages, entries and roadmap.',
+    )
+    photos: int = Field(
+        default=0,
+        description='Profile photographs deleted. One, or none.',
+    )
 
 
 class ErrorResponse(BaseModel):

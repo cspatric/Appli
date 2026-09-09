@@ -1,4 +1,4 @@
-"""The resume builder as an MCP server.
+"""Appli as an MCP server.
 
     .venv/bin/python mcp_server.py
 
@@ -25,6 +25,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from ...application.billing import LOCAL_OWNER
 from ...application.container import Services, build_services
 from ...config import LANGUAGES
 from ...domain.models import ResumeStatus
@@ -32,7 +33,7 @@ from ...domain.models import ResumeStatus
 MIN_POSTING_LENGTH = 40
 
 server = MCPServer(
-    name='resume',
+    name='appli',
     instructions=(
         'Builds a resume as a PDF, tailored to one job posting, from a fixed profile. '
         'Call `profile_material` to learn what exists before promising anything, and '
@@ -67,11 +68,17 @@ def services() -> Services:
 )
 def profile_material(language: str = 'en') -> dict[str, Any]:
     resolved = _language(language)
-    material = services().profile.material(resolved)
+    # Bound to the local account, explicitly. This server runs on one person's
+    # machine over stdio: there is no session to ask, and the profile it should
+    # answer with is the one the seeded account holds — the id every row written
+    # before accounts existed is filed under. It was bound to ``None`` at first,
+    # which read the rows the owner column left behind and is now nobody's.
+    profile = services().profile.for_owner(LOCAL_OWNER)
+    material = profile.material(resolved)
 
     return {
-        'header': services().profile.header(resolved),
-        'skills': services().profile.skills(),
+        'header': profile.header(resolved),
+        'skills': profile.skills(),
         'experience': [f"{e['organization']} — {e['title']} ({e['period']})" for e in material.experience],
         'education': [f"{e['title']} — {e['organization']} ({e['period']})" for e in material.education],
         'certificates': [
@@ -92,21 +99,21 @@ def build_resume(job_posting: str, language: str = 'en', notes: str = '') -> dic
     if len(job_posting.strip()) < MIN_POSTING_LENGTH:
         return {'ok': False, 'error': 'Pass the text of the posting (at least 40 characters).'}
 
-    resume_id = services().repository.create(
+    created = services().repository.create(
         title=job_posting.strip().splitlines()[0][:120] or 'Resume',
         language=_language(language),
         job_posting=job_posting,
         notes=notes.strip() or None,
     )
 
-    services().queue.run_now(resume_id)
+    services().queue.run_now(created.id)
 
-    resume = services().repository.find(resume_id)
+    resume = services().repository.find(created.id)
 
     if resume is None or resume.status is not ResumeStatus.READY:
         return {
             'ok': False,
-            'id': resume_id,
+            'id': created.public_id,
             'error': (resume.error if resume else None) or 'The generation did not finish.',
         }
 
@@ -114,7 +121,7 @@ def build_resume(job_posting: str, language: str = 'en', notes: str = '') -> dic
 
     return {
         'ok': True,
-        'id': resume_id,
+        'id': created.public_id,
         'title': resume.title,
         'model': resume.content.provider,
         'rationale': resume.content.rationale,

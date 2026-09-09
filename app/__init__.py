@@ -24,17 +24,21 @@ from __future__ import annotations
 from datetime import timedelta
 
 from flask import Flask
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .application.container import STATIC_FOLDER, TEMPLATE_FOLDER, Services, build_services
 from .config import Settings
+from .infrastructure.telemetry.logs import install_log_format, install_request_logging
 from .infrastructure.telemetry.metrics import install_metrics
 from .infrastructure.telemetry.tracing import install_tracing
 from .presentation.http.errors import install_error_handlers
 from .presentation.http.hardening import install_hardening
+from .presentation.http.security import current_owner, install_session
+from .presentation.http.throttling import install_throttling
 
 __all__ = ['Services', 'build_services', 'create_app']
 
-API_TITLE = 'Resume Builder'
+API_TITLE = 'Appli'
 API_VERSION = '1.0.0'
 API_DESCRIPTION = """
 Reads a job posting and builds a resume for it.
@@ -55,6 +59,16 @@ def create_app(settings: Settings | None = None) -> Flask:
         static_folder=str(STATIC_FOLDER),
     )
 
+    # Behind Caddy in production, and behind nothing on a laptop. Without this,
+    # a request that arrived over TLS looks like plain HTTP to Flask -- the
+    # scheme in a log line is wrong, `request.is_secure` is false, and anything
+    # built with `_external=True` hands out an `http://` URL for an `https://`
+    # site. One proxy, so one hop is trusted: counting more would let a client
+    # forge the headers by sending them itself.
+    # mypy calls this a method assignment; it is the documented way to wrap a
+    # Flask application in WSGI middleware.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)  # type: ignore[method-assign]
+
     # Tracing goes first, and the order is not cosmetic. The psycopg
     # instrumentation patches the connection class, so a connection built before
     # it runs is a connection that never reports a span -- and the pool opens
@@ -63,6 +77,17 @@ def create_app(settings: Settings | None = None) -> Flask:
     # database query, which is exactly the half you want when a request is slow
     # for a reason that is not the model.
     settings = settings or Settings()
+
+    # First of everything, so a failure while the services are being wired is
+    # logged in the same shape as every line after it -- and so the boot lines
+    # about which rate limiter and which providers this deployment ended up with
+    # are queryable rather than only readable.
+    install_log_format(
+        settings.log_level,
+        as_json=settings.log_format.lower() == 'json',
+        path=settings.log_file,
+    )
+
     install_tracing(settings)
 
     services = build_services(settings)
@@ -77,6 +102,18 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     _configure_session(app, services.settings)
     install_hardening(app, services.settings)
+    # After the hardening, so the token cookie is written by the same response
+    # pass that writes the CSRF one and the security headers.
+    install_session(app, services.settings)
+    # After the session, because the policy counts a signed-in caller against
+    # their account and that identity is what `install_session` resolves. Before
+    # the routes, which is only where blueprints are registered -- a
+    # `before_request` on the app runs ahead of every one of them regardless.
+    install_throttling(app)
+    # Last of the request hooks, so its `after_request` runs first on the way
+    # out: Flask calls them in reverse, and the access line should be written
+    # with the status every other hook has already had its say about.
+    install_request_logging(app, current_owner)
     install_error_handlers(app)
 
     from .presentation.http.auth_routes import blueprint as auth_blueprint
@@ -88,10 +125,11 @@ def create_app(settings: Settings | None = None) -> Flask:
     app.register_blueprint(resume_blueprint)
 
     # Appmax calls two of this server's routes and nobody else does. They are
-    # registered only when the app credentials exist, so a deployment that does
-    # not sell anything does not publish an endpoint that mints identifiers for
-    # whoever posts to it.
-    if services.settings.appmax_installable:
+    # published as soon as anything about Appmax is configured -- see
+    # ``appmax_configured``: they have to answer before the app exists in the
+    # panel, since pasting their URLs into that form is what creates it. A
+    # deployment with no Appmax settings at all publishes neither.
+    if services.settings.appmax_configured:
         from .presentation.http.appmax_routes import blueprint as appmax_blueprint
 
         app.register_blueprint(appmax_blueprint)

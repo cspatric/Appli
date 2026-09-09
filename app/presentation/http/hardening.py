@@ -22,6 +22,15 @@ client while protecting nothing.
 is easiest to miss: the OIDC callback URL carries a one-time code, and without
 this header a browser leaks that whole URL in the ``Referer`` of the next request.
 
+**Nothing here is encrypted a second time on the way out.** The transport is
+TLS, the session token is in an `HttpOnly` cookie that no script on the page can
+read, and every route decides for itself who may see a row. Encrypting a
+response body in JavaScript on top of that would protect nothing: the key and
+the code that uses it are both delivered to the same browser, and anybody
+holding the DevTools console already holds both. What actually keeps a reader
+out is that the server never sends them somebody else's data — see the owner
+column on every table — not that the bytes look scrambled on the way.
+
 **A stronger cookie signature.** Flask signs the session with HMAC-SHA1 by
 default. SHA-1 collisions do not break HMAC, so this is precaution rather than a
 fix -- but the algorithm choice is free.
@@ -36,14 +45,15 @@ from typing import Any
 from flask import Flask, jsonify, request, session
 
 from ...config import Settings
+from ...infrastructure.auth.tokens import COOKIE as SESSION_COOKIE
 
 CSRF_SESSION_KEY = 'csrf'
 CSRF_COOKIE = 'XSRF-TOKEN'
 CSRF_HEADER = 'X-CSRF-Token'
 
-#: Where the signed-in identity lives in the session. It is defined here rather
-#: than in ``security`` because the CSRF check has to read it, and ``security``
-#: already imports this module -- putting it the other way round would be a cycle.
+#: The identity used to live in the Flask session under this key. It lives in a
+#: JWT cookie now, and the name is kept only because a test still reads it while
+#: the old sessions in circulation expire.
 SESSION_KEY = 'identity'
 
 UNSAFE_METHODS = frozenset({'POST', 'PUT', 'PATCH', 'DELETE'})
@@ -93,6 +103,19 @@ DOCS_ENDPOINTS = frozenset({'docs.swagger_ui', 'docs.redoc'})
 #: in that browser, which is a memorable afternoon.
 HSTS = 'max-age=31536000; includeSubDomains'
 
+#: Hardware and browser features this application never uses.
+#:
+#: An empty allowlist is a refusal, and the refusal is what matters: several of
+#: these default to prompting, which means an injected script could put a
+#: permission dialog in front of somebody carrying this application's name on
+#: it. A resume builder has no reason to reach a camera.
+PERMISSIONS = ', '.join(
+    f'{feature}=()' for feature in (
+        'camera', 'microphone', 'geolocation', 'payment', 'usb', 'serial',
+        'midi', 'magnetometer', 'gyroscope', 'accelerometer', 'display-capture',
+    )
+)
+
 
 def csrf_token() -> str:
     """The session's CSRF token, minted on first use."""
@@ -114,8 +137,12 @@ def install_hardening(app: Flask, settings: Settings) -> None:
         if request.method not in UNSAFE_METHODS:
             return None
 
-        # No identity in the session means no ambient credential to ride on.
-        if not session.get(SESSION_KEY):
+        # No session cookie means no ambient credential to ride on. The check
+        # follows the credential: it used to look for an identity in the Flask
+        # session, and when the identity moved into a JWT cookie a check keyed on
+        # the old place would have quietly stopped protecting anything -- which
+        # is the worst way for a defence to fail, because nothing breaks.
+        if not request.cookies.get(SESSION_COOKIE):
             return None
 
         expected = session.get(CSRF_SESSION_KEY)
@@ -143,6 +170,16 @@ def install_hardening(app: Flask, settings: Settings) -> None:
             'Content-Security-Policy',
             DOCS_CSP if request.endpoint in DOCS_ENDPOINTS else APP_CSP,
         )
+
+        # Hardware this application has no business touching. Declared rather
+        # than assumed off, because the default for most of these is "ask", and
+        # an application that never asks should say so — it is also what stops
+        # an injected script from being able to ask on its behalf.
+        response.headers.setdefault('Permissions-Policy', PERMISSIONS)
+        # A window this page opens — the provider's sign-in — gets no handle
+        # back on this one. Without it, `window.opener` from a page that was
+        # opened by a hostile document is a reference across origins.
+        response.headers.setdefault('Cross-Origin-Opener-Policy', 'same-origin')
 
         if settings.cookie_secure:
             response.headers.setdefault('Strict-Transport-Security', HSTS)

@@ -45,7 +45,12 @@ PAID_EVENTS = frozenset({'order_paid', 'order_paid_by_pix', 'order_approved', 'o
 REVERSED_EVENTS = frozenset({'order_refund', 'order_partial_refund', 'order_chargeback_in_treatment'})
 
 
+# Appmax's panel calls this one "URL de validação / Health check" and prefills
+# `/appmax/health`; the docs call the same thing the validation URL. Both names
+# answer, because the field is typed by hand into a form and a 404 there is an
+# installation that aborts with a 500 nobody can read.
 @blueprint.post('/validate')
+@blueprint.post('/health')
 def validate() -> Any:
     """The installation health check: answer with a brand new ``external_id``.
 
@@ -59,7 +64,10 @@ def validate() -> Any:
     return jsonify({'external_id': external_id}), 200
 
 
+# Singular is what the docs use and plural is what the panel prefills. Same
+# reason as above: whichever one gets pasted has to work.
 @blueprint.post('/webhook')
+@blueprint.post('/webhooks')
 def webhook() -> Any:
     """Take an event, decide whether it is plausibly ours, record it.
 

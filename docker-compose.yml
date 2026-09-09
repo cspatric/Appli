@@ -87,7 +87,14 @@ services:
   api:
     build: .
     ports:
-      - '5000:5000'
+      # Published for development and for the Prometheus scrape. Behind Caddy
+      # this is not the way in, and dropping the line is how you stop the API
+      # answering without TLS as well.
+      #
+      # The host side is a variable because something else may already hold
+      # 5000 -- a dev server someone left running, most often -- and losing a
+      # whole stack to that is a bad trade.
+      - '${API_PORT:-5000}:5000'
     environment:
       QUEUE_BACKEND: celery
       BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
@@ -107,6 +114,19 @@ services:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
       redis: { condition: service_healthy }
+    # The cheapest route in the application: no session, no database, no model.
+    # A health check that touched Postgres would turn a slow query into a
+    # restart loop, which is the outage the check exists to prevent.
+    #
+    # `start_period` is generous because boot applies the migrations, under a
+    # lock, before the port answers.
+    healthcheck:
+      test: ['CMD', 'python', '-c',
+             'import urllib.request; urllib.request.urlopen("http://localhost:5000/healthz").read()']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
     restart: unless-stopped
 
   worker:
@@ -114,7 +134,7 @@ services:
     command:
       - celery
       - -A
-      - celery_worker.app
+      - entrypoints.celery_worker.app
       - worker
       - --queues=generation,compilation
       - --concurrency=2
@@ -151,6 +171,109 @@ services:
   # for the bill, because a bill has to be exact and has to group by account,
   # and a time-series database can do neither.
 
+  # The frontend, from its own repository ---------------------------------------
+  #
+  # A different repo and a different image: a backend deploy no longer waits on
+  # npm, and a copy change no longer rebuilds Python. The path is a variable
+  # because the two repositories are siblings on a laptop and wherever the
+  # deploy puts them on a server; point `FRONTEND_PATH` at the checkout.
+  #
+  # In production Caddy serves this and the API from one origin, which is what
+  # keeps the session cookie and the CSRF token behaving exactly as they do
+  # behind Vite's proxy in development.
+  web:
+    build:
+      context: ${FRONTEND_PATH:-../Appli-React}
+    ports:
+      # For running without the edge. Behind Caddy this line does nothing, and
+      # deleting it is how you stop the bundle being reachable without TLS.
+      - '${WEB_PORT:-8080}:80'
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  # The same frontend, with hot reload, for working on it --------------------
+  #
+  # Behind a profile: `docker compose --profile dev up web-dev`. It mounts the
+  # source rather than copying it, so a save is a reload, and it proxies the API
+  # to the container rather than to localhost -- which is what `VITE_API_TARGET`
+  # is for. `node_modules` is a named volume so the host's copy (built for the
+  # host's platform) never shadows the one installed inside.
+  web-dev:
+    image: node:22-alpine
+    profiles: [dev]
+    working_dir: /app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    environment:
+      VITE_API_TARGET: http://api:5000
+    ports:
+      - '5173:5173'
+    volumes:
+      - ${FRONTEND_PATH:-../Appli-React}:/app
+      - web-node-modules:/app/node_modules
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Tests and tooling, in the image the application runs in ------------------
+  #
+  # `docker compose run --rm tests` -- there is no virtualenv on the host to
+  # keep in step, and the suite runs against the same Postgres, the same Python
+  # and the same LaTeX the deploy uses. That is the point of it being here
+  # rather than in a README as a `pip install` incantation.
+  tests:
+    build:
+      context: .
+      # The image with the tooling in it. Production builds the stage above it
+      # and carries no pytest, no ruff and no mypy.
+      target: tests
+    profiles: [tools]
+    command: ['pytest', 'tests/unit', 'tests/integration', '-q']
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
+      QUEUE_BACKEND: thread
+      # Pinned away from whatever the developer's `.env` holds, for the same
+      # reason `conftest` pins them: a suite that reads real keys is a suite
+      # that spends money and passes or fails by accident.
+      BEDROCK_API_KEY: ''
+      GEMINI_API_KEY: ''
+      PINECONE_API_KEY: ''
+      OTEL_EXPORTER_OTLP_ENDPOINT: ''
+      METRICS_TOKEN: ''
+    volumes:
+      - ./tests:/app/tests:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # The public edge, for production only ---------------------------------------
+  #
+  # Behind a profile so `docker compose up -d` on a laptop stays exactly what it
+  # was: nothing here binds :80 or :443 unless it is asked for, and asking for a
+  # certificate for appli.lat from a developer machine would fail the challenge
+  # and rate-limit the domain.
+  #
+  #   docker compose --profile prod up -d
+  caddy:
+    image: caddy:2.9-alpine
+    profiles: [prod]
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificates and the account key. Losing this volume means asking
+      # Let's Encrypt for everything again, which is fine once and rate-limited
+      # if it becomes a habit.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      # Healthy, not merely started: Caddy asks Let's Encrypt for a certificate
+      # on first boot, and an application still applying migrations behind it
+      # would answer the validation request with a 502.
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v3.1.0
     command:
@@ -165,7 +288,11 @@ services:
     ports:
       - '9090:9090'
     volumes:
-      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # The bearer token for `/metrics`, which is loopback-only without one.
+      # Gitignored, and mounted read-only: a scrape credential is the one thing
+      # in this stack that must not be in the versioned config beside it.
+      - ./deploy/observability/metrics-token:/etc/prometheus/metrics-token:ro
       - prometheus:/prometheus
     extra_hosts:
       # So the `appli-dev` job can reach a Flask running on the host. Docker
@@ -181,10 +308,48 @@ services:
       - '3200:3200'   # the query API Grafana reads
       - '4318:4318'   # OTLP/HTTP, where the application sends spans
     volumes:
-      - ./observability/tempo.yml:/etc/tempo.yml:ro
+      - ./deploy/observability/tempo.yml:/etc/tempo.yml:ro
       - tempo:/var/tempo
     depends_on:
       prometheus: { condition: service_started }
+    restart: unless-stopped
+
+  loki:
+    # Where the logs go. Single binary and filesystem storage: this stack runs
+    # on one host, and a clustered Loki would be three more moving parts to
+    # answer the same question.
+    image: grafana/loki:3.4.2
+    command: ['-config.file=/etc/loki/loki.yml']
+    ports:
+      # Published for the same reason as Prometheus: so a query can be run by
+      # hand when the dashboard is the thing under suspicion.
+      - '3100:3100'
+    volumes:
+      - ./deploy/observability/loki.yml:/etc/loki/loki.yml:ro
+      - loki:/loki
+    restart: unless-stopped
+
+  promtail:
+    # What reads the logs and pushes them. Finds the containers through the
+    # Docker socket, so a service added above is collected without this file
+    # being edited.
+    image: grafana/promtail:3.4.2
+    command: ['-config.file=/etc/promtail/promtail.yml']
+    volumes:
+      - ./deploy/observability/promtail.yml:/etc/promtail/promtail.yml:ro
+      # Read-only, and it is worth saying why it is here at all: the socket is
+      # root on the host, so this is the most privileged mount in the stack. It
+      # is granted for discovery and log reading only, and `:ro` is what stops
+      # a compromised shipper from starting containers with it.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Where the containers' log files actually live.
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # And the development server's own log, written by the app when LOG_FILE
+      # is set. Mounted so `flask run` on the host shows up in the same Grafana
+      # as everything in this stack.
+      - ./deploy/observability/logs:/var/log/appli:ro
+    depends_on:
+      loki: { condition: service_started }
     restart: unless-stopped
 
   grafana:
@@ -208,12 +373,13 @@ services:
       # Provisioned from files, not clicked together. A dashboard is a diff in a
       # pull request; `allowUiUpdates: false` is what stops a change made in the
       # UI from surviving a restart and diverging from the repository.
-      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana:/var/lib/grafana
     depends_on:
       prometheus: { condition: service_started }
       tempo: { condition: service_started }
+      loki: { condition: service_started }
       postgres: { condition: service_healthy }
     restart: unless-stopped
 
@@ -221,7 +387,7 @@ services:
     # The visibility the thread pool never had: what is queued, what is running,
     # what failed and how many times it was retried.
     build: .
-    command: ['celery', '-A', 'celery_worker.app', 'flower', '--port=5555']
+    command: ['celery', '-A', 'entrypoints.celery_worker.app', 'flower', '--port=5555']
     ports:
       - '5555:5555'
     environment:
@@ -235,9 +401,13 @@ services:
     restart: unless-stopped
 
 volumes:
+  web-node-modules:
+  caddy-data:
+  caddy-config:
   rabbitmq:
   postgres:
   prometheus:
   tempo:
+  loki:
   grafana:
   data:

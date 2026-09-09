@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import POSTING
+from tests.conftest import POSTING, sign_in_as
 
 
 class TestValidation:
@@ -94,7 +94,9 @@ class TestBackgroundGeneration:
 
         object.__setattr__(settings, 'background', True)
         application = create_app(settings)
-        client = application.test_client()
+        # Its own application, so its own browser -- and one that has to sign in
+        # like any other, now that no route worth polling is open.
+        client = sign_in_as(application.test_client())
         services = application.extensions['resume_services']
         services.queue._use_case._selector = stub_selector
 

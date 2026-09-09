@@ -77,6 +77,12 @@ class FakeAppmaxServer:
         #: freshly minted one by reading the Authorization header.
         self.tokens_issued = 0
 
+        #: What the order says after a card charge. Appmax's own words: a card
+        #: that authorises without capturing leaves ``autorizado``, which is not
+        #: a payment, and a test needs to be able to produce that.
+        self.order_status = 'aprovado'
+        self.card_status = 'approved'
+
         self._server = HTTPServer(('127.0.0.1', 0), self._handler())
         self.url = f'http://127.0.0.1:{self._server.server_port}'
         threading.Thread(
@@ -121,7 +127,21 @@ class FakeAppmaxServer:
             return 201, {'data': {'order': {'id': 113, 'status': 'pendente'}}}
 
         if path.startswith('/v1/orders/'):
-            return 200, {'data': {'order': {'id': int(path.rsplit('/', 1)[-1]), 'status': 'aprovado'}}}
+            return 200, {'data': {'order': {
+                'id': int(path.rsplit('/', 1)[-1]), 'status': self.order_status,
+            }}}
+
+        if path == '/v1/payments/credit-card':
+            # A token, never a number: the fake refuses a body carrying a pan
+            # for the same reason the client has no method that sends one.
+            card = (body or {}).get('payment_data', {}).get('credit_card', {})
+
+            if 'number' in card or 'cvv' in card:
+                return 422, {'error': {'message': 'send a token, not a card'}}
+
+            return 201, {'data': {'payment': {
+                'pay_reference': 'card-1', 'status': self.card_status,
+            }}}
 
         if path == '/v1/payments/pix':
             return 200, {'data': {'payment': {

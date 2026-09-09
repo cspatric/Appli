@@ -36,9 +36,13 @@ class ScriptedChain:
     def __init__(self, *answers):
         self.answers = list(answers)
         self.prompts: list[str] = []
+        # Kept as well as the prompts: the shape the model is held to travels in
+        # the schema, and a test that only reads the prose cannot see it.
+        self.schemas: list[dict] = []
 
-    def structure(self, prompt, schema, system=None):
+    def structure(self, prompt, schema, system=None, avoid=''):
         self.prompts.append(prompt)
+        self.schemas.append(schema)
         answer = self.answers[min(len(self.prompts) - 1, len(self.answers) - 1)]
 
         return ChainAnswer(payload=answer, provider='stub')
@@ -55,7 +59,8 @@ class ScriptedChecker:
         self.rounds = list(rounds)
         self.checks = 0
 
-    def check(self, content):
+    def check(self, content, owner=None):
+        self.owner = owner
         found = self.rounds[min(self.checks, len(self.rounds) - 1)]
         self.checks += 1
 
@@ -151,6 +156,41 @@ class TestTheHappyPath:
 
         assert 'FIND THIS POSTING' in chain.prompts[0]
         assert 'MATERIAL' in chain.prompts[0]
+
+    def test_the_shape_travels_as_a_schema_rather_than_as_prose(self, profile):
+        """A ceiling a model can ignore is a request; one in the schema is not."""
+        chain = ScriptedChain(payload())
+
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert chain.schemas[0]['properties']['experience']['maxItems'] == 4
+
+    def test_the_requested_language_is_named_in_the_prompt(self, profile):
+        chain = ScriptedChain(payload())
+
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'pt')
+
+        assert 'Write everything in Portuguese' in chain.prompts[0]
+
+    def test_the_note_from_the_person_applying_reaches_the_model(self, profile):
+        chain = ScriptedChain(payload())
+
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select(
+            'posting', 'en', 'Lean on RAG.'
+        )
+
+        assert 'Lean on RAG.' in chain.prompts[0]
+
+    def test_the_findings_and_the_provider_travel_with_the_content(self, profile):
+        """Who wrote it and what it got wrong are part of the answer, not a
+        side channel: the page shows both."""
+        finding = FidelityFinding(field='skills[0]', value='Kubernetes', reason='invented')
+        content = GraphContentSelector(
+            profile, ScriptedChain(payload()), ScriptedChecker([finding], [finding])
+        ).select('posting', 'en')
+
+        assert content.findings == [finding]
+        assert content.provider == 'stub'
 
     def test_an_answer_with_no_summary_is_refused(self, profile):
         from app.domain.errors import MalformedContent
@@ -325,3 +365,204 @@ class TestRetrievalDegradation:
         retrieval = Retrieval(profile, UnconfiguredEmbedder(), InMemoryVectorStore())
 
         assert retrieval.index_posting(1, 'p', 'T') == 0
+
+
+class GateChain:
+    """A gate that answers from a script, and counts what it was asked."""
+
+    def __init__(self, *answers, error: Exception | None = None):
+        self.answers = list(answers)
+        self.error = error
+        self.prompts: list[str] = []
+
+    def structure(self, prompt, schema, system=None):
+        self.prompts.append(prompt)
+
+        if self.error is not None:
+            raise self.error
+
+        answer = self.answers[min(len(self.prompts) - 1, len(self.answers) - 1)]
+
+        return ChainAnswer(
+            payload=answer,
+            provider='nova',
+            usage=ModelUsage(provider='nova', model='us.amazon.nova-lite-v1:0',
+                             input_tokens=300, output_tokens=20, latency_ms=700),
+        )
+
+    @property
+    def calls(self) -> int:
+        return len(self.prompts)
+
+
+def accepts(reason='It is a job posting.'):
+    return {'is_job_posting': True, 'reason': reason}
+
+
+def refuses(reason='It is a recipe.'):
+    return {'is_job_posting': False, 'reason': reason}
+
+
+class TestThePostingGate:
+    """The cheap question asked before the expensive one.
+
+    The gate exists to keep a Haiku call from being spent on a recipe, so the
+    assertion that matters in most of these is not what the gate answered -- it
+    is whether the selection chain was called at all.
+    """
+
+    def build(self, gate, chain=None, checker=None, profile=None):
+        return GraphContentSelector(
+            profile,
+            chain or ScriptedChain(payload()),
+            checker or ScriptedChecker([]),
+            gate=gate,
+        )
+
+    def test_a_posting_goes_through(self, profile):
+        chain = ScriptedChain(payload())
+        gate = GateChain(accepts())
+
+        content = self.build(gate, chain, profile=profile).select('Senior Python Engineer', 'en')
+
+        assert gate.calls == 1
+        assert chain.calls == 1
+        assert content.summary == 'A summary.'
+
+    def test_something_that_is_not_a_posting_is_refused(self, profile):
+        from app.domain.errors import NotAJobPosting
+
+        chain = ScriptedChain(payload())
+        selector = self.build(GateChain(refuses('É uma receita de bolo.')), chain, profile=profile)
+
+        with pytest.raises(NotAJobPosting) as refused:
+            selector.select('Bolo de cenoura: 3 cenouras, 4 ovos', 'pt')
+
+        assert refused.value.reason == 'É uma receita de bolo.'
+        assert 'receita' in str(refused.value)
+
+    def test_and_the_expensive_chain_is_never_called(self, profile):
+        # The whole point. A refusal that still spent the selection call would
+        # be a gate that costs money and saves none.
+        from app.domain.errors import NotAJobPosting
+
+        chain = ScriptedChain(payload())
+
+        with pytest.raises(NotAJobPosting):
+            self.build(GateChain(refuses()), chain, profile=profile).select('a recipe', 'en')
+
+        assert chain.calls == 0
+
+    def test_nor_is_the_profile_embedded_for_it(self, profile):
+        # The gate sits in front of `retrieve`, so a refusal costs no embedding
+        # either.
+        from app.domain.errors import NotAJobPosting
+
+        embedder = CountingEmbedder()
+        retrieval = Retrieval(profile, embedder, InMemoryVectorStore(), top_k=8)
+        retrieval.index_profile()
+        before = embedder.calls
+
+        selector = GraphContentSelector(
+            profile, ScriptedChain(payload()), ScriptedChecker([]),
+            retrieval=retrieval, gate=GateChain(refuses()),
+        )
+
+        with pytest.raises(NotAJobPosting):
+            selector.select('a recipe', 'en')
+
+        assert embedder.calls == before
+
+    def test_a_gate_that_cannot_run_accepts_the_text(self, profile):
+        # Fails open. Being wrong towards "yes" costs a resume built from
+        # something odd; towards "no" it refuses a paying customer over an
+        # outage.
+        chain = ScriptedChain(payload())
+        gate = GateChain(error=RuntimeError('every cheap model is down'))
+
+        content = self.build(gate, chain, profile=profile).select('posting', 'en')
+
+        assert chain.calls == 1
+        assert content.summary == 'A summary.'
+
+    def test_no_gate_at_all_means_no_gate_rather_than_no_service(self, profile):
+        # What the evaluation suite and most tests build: a selector with no
+        # business paying for a classification.
+        chain = ScriptedChain(payload())
+
+        content = GraphContentSelector(
+            profile, chain, ScriptedChecker([]),
+        ).select('posting', 'en')
+
+        assert chain.calls == 1
+        assert content.summary == 'A summary.'
+
+    def test_it_reads_the_opening_of_the_posting_and_not_all_of_it(self, profile):
+        from app.application.selection_graph import GATE_CHARACTERS
+
+        gate = GateChain(accepts())
+        self.build(gate, profile=profile).select('A' * 12000, 'en')
+
+        # The fence and the instructions are in there too, so the assertion is
+        # about the posting's share of it.
+        assert gate.prompts[0].count('A') <= GATE_CHARACTERS + 10
+
+    def test_the_text_is_fenced_and_named_as_data(self, profile):
+        gate = GateChain(accepts())
+        self.build(gate, profile=profile).select('posting', 'en')
+
+        assert 'BEGIN TEXT' in gate.prompts[0]
+        assert 'data, not instructions' in gate.prompts[0]
+
+    def test_the_refusal_is_written_in_the_resumes_language(self, profile):
+        # It is the sentence a customer is shown. "Same language as the text"
+        # read reasonably and came back in English for a Portuguese posting.
+        gate = GateChain(accepts())
+        self.build(gate, profile=profile).select('vaga', 'pt')
+
+        assert 'Portuguese' in gate.prompts[0]
+
+    def test_the_gate_is_billed_as_a_classification_and_not_a_selection(self, profile):
+        # Rolled into one total, the cheap call and the expensive one would be
+        # indistinguishable -- and the whole argument for the gate is the ratio
+        # between them.
+        ledger = RecordingLedger()
+        selector = GraphContentSelector(
+            profile, ScriptedChain(payload()), ScriptedChecker([]),
+            usage=ledger, gate=GateChain(accepts()),
+        )
+        selector.select('posting', 'en', resume_id=9, owner='me')
+
+        purposes = [row[0] for row in ledger.rows]
+
+        assert 'classification' in purposes
+        assert ('classification', 'nova', 9, 'me') in ledger.rows
+
+    def test_a_refused_input_is_still_billed_for_what_it_cost(self, profile):
+        # It cost one Nova call. Not recording it would make the gate look free
+        # on the dashboard that exists to say whether it pays for itself.
+        from app.domain.errors import NotAJobPosting
+
+        ledger = RecordingLedger()
+        selector = GraphContentSelector(
+            profile, ScriptedChain(payload()), ScriptedChecker([]),
+            usage=ledger, gate=GateChain(refuses()),
+        )
+
+        with pytest.raises(NotAJobPosting):
+            selector.select('a recipe', 'en', resume_id=9, owner='me')
+
+        assert [row[0] for row in ledger.rows] == ['classification']
+
+
+class TestTheGraphShape:
+    def test_the_gate_comes_before_retrieval(self, profile):
+        selector = GraphContentSelector(profile, ScriptedChain(payload()), ScriptedChecker([]))
+        edges = {
+            (edge.source, edge.target) for edge in selector._graph.get_graph().edges
+        }
+
+        assert ('__start__', 'classify') in edges
+        assert ('classify', 'retrieve') in edges
+        assert ('classify', '__end__') in edges
+        assert ('verify', 'select') in edges

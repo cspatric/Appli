@@ -46,8 +46,11 @@ class TestDocument:
         document = client.get('/openapi.json').get_json()
         parameters = document['paths']['/api/resumes/{resume_id}/state']['get']['parameters']
 
+        # A UUID, and the document says so: the id a client addresses a resume
+        # by is not the key the database joins on, and a generated client should
+        # be typed against what it will actually be handed.
         assert parameters[0] == {'name': 'resume_id', 'in': 'path', 'required': True,
-                                 'schema': {'type': 'integer'}}
+                                 'schema': {'type': 'string', 'format': 'uuid'}}
 
     def test_the_documented_error_codes_are_the_ones_returned(self, client, post):
         document = client.get('/openapi.json').get_json()
@@ -69,16 +72,26 @@ class TestDocumentationPages:
 
 
 class TestRateLimit:
-    def test_generation_is_capped_per_caller(self, settings, stub_selector, post):
+    def test_generation_is_capped_per_caller(self, settings, stub_selector, post, monkeypatch):
+        # The ceiling moved out of this route and into the policy table in
+        # `throttling.py`, which is where every route's now lives. What is
+        # checked here is unchanged and is the thing that matters: a generation
+        # costs a model call and a compilation, and a loop must not be able to
+        # spend them.
         from app import create_app
-        from tests.conftest import POSTING, StubSelector
+        from app.presentation.http.throttling import POLICIES, Policy
+        from tests.conftest import POSTING, StubSelector, sign_in_as
 
-        object.__setattr__(settings, 'hourly_limit', 2)
+        monkeypatch.setitem(
+            POLICIES, 'resumes.generate', Policy(per_ip=2, per_account=2, ip_always=True)
+        )
         application = create_app(settings)
         selector = StubSelector()
         object.__setattr__(application.extensions['resume_services'], 'selector', selector)
         application.extensions['resume_services'].queue._use_case._selector = selector
-        client = application.test_client()
+        # Signed in: the limiter sits behind the door, so an anonymous client
+        # is refused with 401 three times and never reaches the ceiling.
+        client = sign_in_as(application.test_client())
 
         codes = [post(client, '/api/resumes', json={'job_posting': POSTING}).status_code for _ in range(3)]
 

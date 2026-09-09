@@ -15,7 +15,9 @@ from app.infrastructure.rate_limit import InMemoryRateLimiter
 def make_resume(**overrides) -> Resume:
     now = datetime.now(UTC).isoformat()
     base = {
-        'id': 1, 'owner': None, 'title': 'T', 'language': 'en', 'status': ResumeStatus.RUNNING,
+        # `public_id` is what a URL carries; the row's own number stays internal.
+        'id': 1, 'public_id': '', 'owner': None, 'title': 'T', 'language': 'en',
+        'status': ResumeStatus.RUNNING,
         'job_posting': 'x' * 60, 'notes': None, 'content': ResumeContent(), 'latex': '',
         'token': None, 'error': None, 'created_at': now, 'updated_at': now,
     }
@@ -103,19 +105,74 @@ class TestProfile:
 
 class TestRateLimiter:
     def test_it_allows_up_to_the_ceiling(self):
-        limiter = InMemoryRateLimiter(3)
+        limiter = InMemoryRateLimiter()
 
-        assert [limiter.allow('ip') for _ in range(4)] == [True, True, True, False]
+        allowed = [limiter.hit('ip', 3, 60).allowed for _ in range(4)]
+
+        assert allowed == [True, True, True, False]
 
     def test_callers_are_counted_separately(self):
-        limiter = InMemoryRateLimiter(1)
+        limiter = InMemoryRateLimiter()
 
-        assert limiter.allow('a') and limiter.allow('b')
+        assert limiter.hit('a', 1, 60).allowed
+        assert limiter.hit('b', 1, 60).allowed
+
+    def test_and_so_is_each_thing_they_are_doing(self):
+        # The key carries the endpoint, so being throttled on sign-in is not
+        # also being throttled on reading a résumé.
+        limiter = InMemoryRateLimiter()
+
+        assert limiter.hit('ip:login:1.2.3.4', 1, 60).allowed
+        assert limiter.hit('ip:generate:1.2.3.4', 1, 60).allowed
 
     def test_zero_means_no_ceiling(self):
-        limiter = InMemoryRateLimiter(0)
+        limiter = InMemoryRateLimiter()
 
-        assert all(limiter.allow('ip') for _ in range(50))
+        assert all(limiter.hit('ip', 0, 60).allowed for _ in range(50))
+
+    def test_it_says_how_much_room_is_left(self):
+        # Published on every answer, so a caller can slow down before it is
+        # stopped rather than after.
+        limiter = InMemoryRateLimiter()
+
+        assert limiter.hit('ip', 3, 60).remaining == 2
+        assert limiter.hit('ip', 3, 60).remaining == 1
+
+    def test_and_how_long_to_wait_once_it_is_not(self):
+        # A 429 with no `Retry-After` tells a client to guess, and a client that
+        # guesses retries immediately.
+        limiter = InMemoryRateLimiter()
+        limiter.hit('ip', 1, 60)
+
+        refused = limiter.hit('ip', 1, 60)
+
+        assert refused.allowed is False
+        assert 1 <= refused.retry_after <= 60
+
+    def test_a_new_window_is_a_clean_slate(self, monkeypatch):
+        import app.infrastructure.rate_limit as module
+
+        now = 1_000_000.0
+        monkeypatch.setattr(module.time, 'time', lambda: now)
+        limiter = InMemoryRateLimiter()
+        limiter.hit('ip', 1, 60)
+
+        assert limiter.hit('ip', 1, 60).allowed is False
+
+        now += 61
+        assert limiter.hit('ip', 1, 60).allowed is True
+
+    def test_it_does_not_grow_without_end(self):
+        # The key is chosen by the caller, so an unbounded dictionary is a way
+        # to run this process out of memory by rotating source addresses.
+        import app.infrastructure.rate_limit as module
+
+        limiter = InMemoryRateLimiter()
+
+        for index in range(module.MAX_TRACKED_KEYS + 500):
+            limiter.hit(f'ip:{index}', 5, 60)
+
+        assert len(limiter._counts) <= module.MAX_TRACKED_KEYS
 
 
 class TestSettings:

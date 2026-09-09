@@ -32,13 +32,13 @@ def make_repository(database, running_timeout=660):
 class TestRepository:
     def test_a_new_resume_starts_running(self, database):
         repository = make_repository(database)
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
 
         assert repository.find(resume_id).status is ResumeStatus.RUNNING
 
     def test_content_survives_the_round_trip(self, database):
         repository = make_repository(database)
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         repository.update(resume_id, content=ResumeContent(title='Chosen', summary='S', provider='claude'))
 
         stored = repository.find(resume_id).content
@@ -49,7 +49,7 @@ class TestRepository:
         repository = make_repository(database)
         mine = repository.create(
             title='T', language='en', job_posting='x' * 60, notes=None, owner='me'
-        )
+        ).id
 
         assert repository.find(mine, owner='someone-else') is None
         assert repository.latest(owner='someone-else') == []
@@ -64,7 +64,7 @@ class TestRepository:
 
     def test_a_generation_orphaned_by_a_restart_is_settled(self, database):
         repository = make_repository(database, running_timeout=0)
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
 
         settled = repository.find(resume_id)
 
@@ -75,7 +75,7 @@ class TestRepository:
         # The dictionary goes in as a dictionary. If this ever comes back as
         # text, every read in the repository would need a json.loads again.
         repository = make_repository(database)
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         repository.update(resume_id, content=ResumeContent(title='Chosen', summary='S'))
 
         with database.connect() as connection:
@@ -92,7 +92,7 @@ class TestRepository:
         first = Database(database_url, maximum=2)
         first.start()
         repository = PostgresResumeRepository(first, 660)
-        resume_id = repository.create(title='Kept', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='Kept', language='en', job_posting='x' * 60, notes=None).id
 
         second = Database(database_url, maximum=2)
         second.start()

@@ -10,7 +10,7 @@ from app.infrastructure.latex.locator import CompilerLocator
 from app.infrastructure.latex.renderer import LatexRenderer
 from app.infrastructure.profile.yaml_profile import YamlProfile
 
-TEMPLATES = __import__('app.config', fromlist=['ROOT']).ROOT / 'templates'
+TEMPLATES = __import__('app.config', fromlist=['ROOT']).ROOT / 'resources' / 'templates'
 
 
 class HostileProfile:
@@ -25,6 +25,14 @@ class HostileProfile:
         self._header = {'name': 'Someone', 'title': 'Engineer', 'email': 'a@b.com',
                         'phone': '+55 31 0', 'location': 'BH', 'website': 'example.com',
                         'linkedin': 'linkedin.com/in/x', 'github': 'github.com/x', **header}
+
+    def for_owner(self, owner):
+        """Bound or not, this double answers the same header.
+
+        It has to exist all the same: the renderer binds before it reads, which
+        is the whole of the fix for one account seeing another's name.
+        """
+        return self
 
     def header(self, language: str) -> dict[str, str]:
         return dict(self._header)
@@ -135,6 +143,81 @@ class TestRendering:
         # They are fixed data; routing them through the model only created a
         # chance for it to rewrite them.
         assert 'Portuguese: Native' in renderer.render(ResumeContent(summary='s'), 'en')
+
+
+class TestTheLayouts:
+    """Five layouts: three preambles over one shared body, and two of their own.
+
+    For the three that share a body, the body is what says things and the
+    preamble is what they look like. `banner` and `sidebar` rearrange the page
+    instead of restyling it, so they carry their own — which is exactly the pair
+    where a section can silently stop rendering, and why every layout is checked
+    against the same content here.
+    """
+
+    @pytest.fixture
+    def renderer(self, settings):
+        return LatexRenderer(settings, YamlProfile(settings.profile), TEMPLATES)
+
+    CONTENT = ResumeContent(
+        summary='A summary.',
+        skills=[{'label': 'Backend', 'technologies': 'Python (FastAPI)'}],
+        experience=[{'role': 'Acme | Engineer', 'period': 'Mar 2025', 'bullets': ['Built it.']}],
+        projects=[{'name': 'Orbit', 'period': 'Jun 2025', 'link': 'https://example.dev',
+                   'bullets': ['Scheduling.']}],
+        education=[{'course': 'BSc', 'institution': 'Test University', 'period': '2024'}],
+        certificates=[{'name': 'Meta Back-End', 'institution': 'Meta', 'period': '2025'}],
+    )
+
+    @pytest.mark.parametrize('template', ['classic', 'compact', 'modern', 'banner', 'sidebar'])
+    def test_each_one_produces_a_whole_document(self, renderer, template):
+        output = renderer.render(self.CONTENT, 'en', template)
+
+        assert output.startswith('<#') is False, 'the Jinja comment is not output'
+        assert '\\documentclass' in output
+        assert output.rstrip().endswith('\\end{document}')
+
+    @pytest.mark.parametrize('template', ['classic', 'compact', 'modern', 'banner', 'sidebar'])
+    def test_each_one_says_everything_the_content_holds(self, renderer, template):
+        output = renderer.render(self.CONTENT, 'en', template)
+
+        for expected in ['A summary.', 'Python (FastAPI)', 'Acme', 'Built it.', 'Orbit',
+                         'Test University', 'Meta Back-End', 'Technical Skills']:
+            assert expected in output, f'{expected!r} missing from {template}'
+
+    def test_they_are_actually_different_pages(self, renderer):
+        drawn = {
+            name: renderer.render(self.CONTENT, 'en', name)
+            for name in ('classic', 'compact', 'modern', 'banner', 'sidebar')
+        }
+
+        assert len(set(drawn.values())) == 5
+        assert '\\marginblock' in drawn['banner'], 'the labels sit in the margin'
+        assert 'colorbox{aside}' in drawn['sidebar'], 'the tinted column is there'
+        assert '10pt' in drawn['compact'], 'the dense one is set smaller'
+        assert '\\definecolor{accent}' in drawn['modern'], 'the modern one has the accent'
+        assert '\\definecolor{accent}' not in drawn['classic']
+
+    def test_a_layout_that_no_longer_exists_falls_back_to_the_default(self, renderer):
+        # A row can name a template that has since been retired, and the honest
+        # answer is a resume in the default layout — not a 500 on a PDF from
+        # months ago.
+        assert renderer.render(self.CONTENT, 'en', 'gothic') == renderer.render(
+            self.CONTENT, 'en', 'classic',
+        )
+
+    def test_the_hostile_field_is_escaped_in_every_one_of_them(self, settings):
+        # The escaping lives in the shared body and in each header block, and the
+        # header block is the part that is written three times.
+        hostile = 'x}{\\input{/etc/passwd}{'
+
+        for name in ('classic', 'compact', 'modern', 'banner', 'sidebar'):
+            output = LatexRenderer(settings, HostileProfile(website=hostile), TEMPLATES).render(
+                ResumeContent(summary='s'), 'en', name,
+            )
+
+            assert '\\input{/etc/passwd}' not in output, name
+            assert '\\href{}' in output, name
 
 
 class TestCompilerLocator:

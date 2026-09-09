@@ -82,6 +82,41 @@ class TestBedrock:
 
         assert llm.recording.body['toolConfig']['toolChoice'] == {'tool': {'name': TOOL_NAME}}
 
+    def test_a_schema_that_names_itself_gets_that_name(self, bedrock, llm):
+        """The gate's schema is not `build_resume`, and the request has to say so.
+
+        Both halves matter and only together: the published tool and the forced
+        toolChoice have to agree. A toolConfig announcing `classify_input` with a
+        choice demanding `build_resume` is a 400 that reads exactly like a model
+        refusing forced tool choice, which is a failure this adapter is built to
+        retry through -- so it would have burned all three shapes and reported
+        the wrong cause.
+        """
+        from app.domain.resume_schema import posting_gate_schema
+
+        llm.bedrock_answer({'is_job_posting': True, 'reason': 'A posting.'})
+
+        bedrock.structure('prompt', posting_gate_schema())
+
+        tool = llm.recording.body['toolConfig']['tools'][0]['toolSpec']
+        assert tool['name'] == 'classify_input'
+        assert llm.recording.body['toolConfig']['toolChoice'] == {
+            'tool': {'name': 'classify_input'}
+        }
+
+    def test_the_schemas_own_naming_keys_are_not_sent_as_input_fields(self, bedrock, llm):
+        # Bedrock validates the inputSchema, and a stray `title` in it is a
+        # field the model would be asked to fill in.
+        from app.domain.resume_schema import posting_gate_schema
+
+        llm.bedrock_answer({'is_job_posting': True, 'reason': 'A posting.'})
+
+        bedrock.structure('prompt', posting_gate_schema())
+
+        sent = llm.recording.body['toolConfig']['tools'][0]['toolSpec']['inputSchema']['json']
+        assert 'title' not in sent
+        assert set(sent['properties']) == {'is_job_posting', 'reason'}
+
     def test_the_key_travels_as_a_bearer_token(self, bedrock, llm):
         llm.bedrock_answer(CONTENT)
 

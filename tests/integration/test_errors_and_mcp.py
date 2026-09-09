@@ -8,33 +8,43 @@ from tests.conftest import POSTING
 
 
 class TestErrorResponses:
-    def test_an_unexpected_failure_on_the_api_answers_json(self, app, client):
+    """Signed out on purpose, which is also what makes these tests run.
+
+    They register a route on the application and then call it, and a Flask
+    application refuses new routes once it has handled a request. The shared
+    ``client`` fixture signs in — a real POST — before the test body starts, so
+    every one of these died on the decorator rather than on its assertion. None
+    of them is about a session: an error handler answers the same to anybody,
+    and ``anonymous`` is a client that has not spoken yet.
+    """
+
+    def test_an_unexpected_failure_on_the_api_answers_json(self, app, anonymous):
         # The document promises ErrorResponse everywhere; HTML at the moment
         # something breaks is a contract broken when it matters most.
         @app.get('/api/boom')
         def boom():
             raise RuntimeError('internal detail nobody outside should read')
 
-        answer = client.get('/api/boom')
+        answer = anonymous.get('/api/boom')
 
         assert answer.status_code == 500
         assert answer.headers['Content-Type'].startswith('application/json')
 
-    def test_and_it_does_not_leak_the_detail(self, app, client):
+    def test_and_it_does_not_leak_the_detail(self, app, anonymous):
         @app.get('/api/boom2')
         def boom():
             raise RuntimeError('/home/someone/secret/path.sqlite')
 
-        assert 'secret' not in answer_text(client, '/api/boom2')
+        assert 'secret' not in answer_text(anonymous, '/api/boom2')
 
-    def test_a_named_domain_failure_keeps_its_message(self, app, client):
+    def test_a_named_domain_failure_keeps_its_message(self, app, anonymous):
         from app.domain.errors import CompilerMissing
 
         @app.get('/api/missing-latex')
         def missing():
             raise CompilerMissing('No LaTeX compiler found. Install tectonic or pdflatex.')
 
-        answer = client.get('/api/missing-latex')
+        answer = anonymous.get('/api/missing-latex')
 
         assert answer.status_code == 500
         assert 'Install tectonic' in answer.get_json()['error']
@@ -45,26 +55,26 @@ class TestErrorResponses:
         assert answer.status_code == 404
         assert answer.get_json()['error']
 
-    def test_a_refused_identity_is_a_403_with_its_reason(self, app, client):
+    def test_a_refused_identity_is_a_403_with_its_reason(self, app, anonymous):
         from app.domain.errors import AccessDenied
 
         @app.get('/api/denied')
         def denied():
             raise AccessDenied('stranger@example.com is not on the allow list.')
 
-        answer = client.get('/api/denied')
+        answer = anonymous.get('/api/denied')
 
         assert answer.status_code == 403
         assert 'allow list' in answer.get_json()['error']
 
-    def test_a_sign_in_that_did_not_check_out_is_a_401(self, app, client):
+    def test_a_sign_in_that_did_not_check_out_is_a_401(self, app, anonymous):
         from app.domain.errors import AuthenticationFailed
 
         @app.get('/api/bad-sign-in')
         def bad():
             raise AuthenticationFailed('This sign-in did not start here.')
 
-        answer = client.get('/api/bad-sign-in')
+        answer = anonymous.get('/api/bad-sign-in')
 
         assert answer.status_code == 401
         assert 'did not start here' in answer.get_json()['error']
@@ -81,11 +91,25 @@ class TestErrorResponses:
         assert answer.status_code == 500
         assert answer.headers['Content-Type'].startswith('text/html')
 
-    def test_the_page_still_gets_html(self, client):
+    def test_an_unknown_page_path_is_the_application(self, client):
+        # Not a 404 any more, and that is the point of the catch-all in
+        # `spa.py`: the front end's routes are real paths now, so `/not-a-page`
+        # is indistinguishable from `/generate/4` to this server and both have
+        # to be answered with the same document. The application decides what
+        # `/not-a-page` means once it is running.
         answer = client.get('/not-a-page')
 
-        assert answer.status_code == 404
+        assert answer.status_code == 200
         assert answer.headers['Content-Type'].startswith('text/html')
+
+    def test_but_an_unknown_api_path_is_still_a_404_in_json(self, client):
+        # The half the catch-all must not swallow. A mistyped endpoint answered
+        # with a page of HTML and a 200 leaves the caller unable to tell a wrong
+        # URL from a wrong answer.
+        answer = client.get('/api/not-a-route')
+
+        assert answer.status_code == 404
+        assert answer.headers['Content-Type'].startswith('application/json')
 
 
 def answer_text(client, url: str) -> str:

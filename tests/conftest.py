@@ -47,11 +47,79 @@ from app import create_app
 from app.config import Settings
 from app.domain.models import ResumeContent
 from app.infrastructure.latex.locator import CompilerLocator
+from app.infrastructure.rate_limit import IN_MEMORY
 from app.infrastructure.persistence.postgres import Database
 
 from .oidc_provider import CLIENT_ID, CLIENT_SECRET, FakeIdentityProviderServer
 
 FIXTURES = Path(__file__).parent / 'fixtures'
+
+# No test talks to a real Redis. Set here, at import, rather than in a fixture,
+# because it has to cover every `Settings` the suite builds and not only the two
+# the fixtures below happen to construct -- the rate limiter reads it inside
+# `build_services`, so a settings object that forgot the field would quietly
+# start sharing counts with the developer's own Redis. The suite would then pass
+# or fail depending on the order it ran in, which is the worst kind of flake:
+# the one that looks like a bug in the code under test.
+os.environ['RATE_LIMIT_URL'] = IN_MEMORY
+
+#: The account every test is signed in as. Its id is ``local`` -- the owner key
+#: this application filed everything under before accounts existed -- because
+#: that is what ``ensure_default`` seeds, and half the suite asserts against it.
+ACCOUNT_EMAIL = 'tester@example.com'
+ACCOUNT_PASSWORD = 'test-password-1234'
+
+
+@pytest.fixture(autouse=True, scope='session')
+def pinned_account() -> Iterator[None]:
+    """What the environment says, for every ``Settings`` the suite builds.
+
+    Pinning fields on the ``settings`` fixture is not enough: several tests
+    construct their own ``Settings`` for an application with different wiring,
+    and those read the environment -- which means the developer's own ``.env``
+    decides the answer. It has bitten three times now, each time in a different
+    field: the seeded account (the ``client`` fixture could not sign in), the
+    metrics token (``/metrics`` answered 404 to a loopback scrape), and the
+    Appmax store key (the routes published themselves in a test asserting they
+    do not). Pinning the environment itself is what covers all of them at once.
+    """
+    keys = {
+        'DEFAULT_ACCOUNT_EMAIL': ACCOUNT_EMAIL,
+        'DEFAULT_ACCOUNT_NAME': 'Tester',
+        'DEFAULT_ACCOUNT_PASSWORD': ACCOUNT_PASSWORD,
+        # Empty: a test that wants Appmax configured says so in its own
+        # ``Settings``, and every other test wants it off.
+        'APPMAX_EXTERNAL_KEY': '',
+        'APPMAX_APP_ID': '',
+        'APPMAX_APP_CLIENT_ID': '',
+        'APPMAX_APP_CLIENT_SECRET': '',
+        'APPMAX_CLIENT_ID': '',
+        'APPMAX_CLIENT_SECRET': '',
+        'METRICS_TOKEN': '',
+    }
+    previous = {key: os.environ.get(key) for key in keys}
+    os.environ.update(keys)
+
+    yield
+
+    for key, value in previous.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+def sign_in_as(browser: Any, email: str = ACCOUNT_EMAIL, password: str = ACCOUNT_PASSWORD) -> Any:
+    """Sign a test client in the way a browser does, cookie and all.
+
+    Exported because a test that builds its own application cannot use the
+    ``client`` fixture and still needs a session.
+    """
+    answer = browser.post('/auth/login', json={'email': email, 'password': password})
+
+    assert answer.status_code == 200, answer.get_json()
+
+    return browser
 
 #: Where the suite looks for Postgres. The compose file publishes exactly this.
 BASE_DSN = os.environ.get('TEST_DATABASE_URL') or os.environ.get(
@@ -195,12 +263,26 @@ def settings(tmp_path: Path, profile_path: Path, database_url: str) -> Settings:
         # developer's own `.env`, so a test can pass in CI and fail on the
         # machine that wrote it.
         otlp_endpoint='',
+        # And no scrape token. Set, it makes `/metrics` demand a bearer, and the
+        # metrics tests -- which scrape from loopback like Prometheus does on a
+        # laptop -- get a 404. Same leak as the keys above, one field later.
+        metrics_token='',
+        # And no shared rate-limit store. See `RATE_LIMIT_URL` at the top of
+        # this file, which covers every `Settings` the suite builds; this line
+        # is here so the one it builds most often says so out loud.
+        rate_limit_url=IN_MEMORY,
+        # Who the suite is. Pinned for the same reason as the keys above: with
+        # sign-in no longer optional, a developer's own DEFAULT_ACCOUNT_PASSWORD
+        # would decide whether the tests are signed in at all.
+        default_account_email=ACCOUNT_EMAIL,
+        default_account_name='Tester',
+        default_account_password=ACCOUNT_PASSWORD,
     )
 
 
 @pytest.fixture
 def app(settings: Settings) -> Any:
-    """The application with no sign-in configured: every route open."""
+    """The application, with the seeded account and no provider configured."""
     application = create_app(settings)
     application.config['TESTING'] = True
 
@@ -209,6 +291,27 @@ def app(settings: Settings) -> Any:
 
 @pytest.fixture
 def client(app: Any) -> Any:
+    """Signed in as the seeded account.
+
+    Signing in used to be optional, and this fixture used to return a browser
+    that needed no credentials because every route was open. Password accounts
+    closed that door, so the fixture opens it the way a person does -- through
+    ``/auth/login`` -- rather than by forging a cookie. What the suite exercises
+    is then the same path a browser takes, session cookie included.
+    """
+    browser = app.test_client()
+    answer = browser.post(
+        '/auth/login', json={'email': ACCOUNT_EMAIL, 'password': ACCOUNT_PASSWORD}
+    )
+
+    assert answer.status_code == 200, answer.get_json()
+
+    return browser
+
+
+@pytest.fixture
+def anonymous(app: Any) -> Any:
+    """A browser that never signed in. For testing that a door is shut."""
     return app.test_client()
 
 
@@ -271,6 +374,16 @@ def secured_settings(
         # developer's own `.env`, so a test can pass in CI and fail on the
         # machine that wrote it.
         otlp_endpoint='',
+        # And no scrape token. Set, it makes `/metrics` demand a bearer, and the
+        # metrics tests -- which scrape from loopback like Prometheus does on a
+        # laptop -- get a 404. Same leak as the keys above, one field later.
+        metrics_token='',
+        # Who the suite is. Pinned for the same reason as the keys above: with
+        # sign-in no longer optional, a developer's own DEFAULT_ACCOUNT_PASSWORD
+        # would decide whether the tests are signed in at all.
+        default_account_email=ACCOUNT_EMAIL,
+        default_account_name='Tester',
+        default_account_password=ACCOUNT_PASSWORD,
     )
 
 

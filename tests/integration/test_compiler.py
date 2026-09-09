@@ -14,6 +14,7 @@ import time
 import pytest
 
 from app.domain.errors import CompilationFailed, CompilationTimedOut, CompilerMissing
+from app.domain.models import ResumeContent
 from app.infrastructure.latex.compiler import LatexCompiler
 from app.infrastructure.latex.locator import Compiler, CompilerLocator
 
@@ -111,3 +112,40 @@ class TestLocator:
         found = CompilerLocator().find()
 
         assert found is None or os.access(found.path, os.X_OK)
+
+
+@pytest.mark.latex
+class TestEveryLayoutCompiles:
+    """Three layouts, three real PDFs.
+
+    The render tests prove the templates produce a document; only LaTeX can say
+    whether that document is valid. A preamble is exactly the kind of file where
+    a missing brace passes every string assertion and then fails on the machine
+    that matters, so each one is put through the compiler.
+    """
+
+    CONTENT = ResumeContent(
+        summary='A summary with a % and an & in it.',
+        skills=[{'label': 'Backend', 'technologies': 'Python (FastAPI), C++'}],
+        experience=[{'role': 'Acme | Engineer', 'period': 'Mar 2025 – Present',
+                     'bullets': ['Built services in Python.']}],
+        projects=[{'name': 'Orbit', 'period': 'Jun 2025', 'link': 'https://example.dev',
+                   'bullets': ['Multi-tenant scheduling.']}],
+        education=[{'course': 'BSc in Software Engineering', 'institution': 'Test University',
+                    'period': 'Jan 2024 – Present'}],
+        certificates=[{'name': 'Meta Back-End Developer', 'institution': 'Meta', 'period': '2025'}],
+    )
+
+    @pytest.mark.parametrize('template', ['classic', 'compact', 'modern', 'banner', 'sidebar'])
+    def test_it_produces_a_pdf(self, settings, template):
+        from app.config import ROOT
+        from app.infrastructure.latex.renderer import LatexRenderer
+        from app.infrastructure.profile.yaml_profile import YamlProfile
+
+        renderer = LatexRenderer(settings, YamlProfile(settings.profile), ROOT / 'resources' / 'templates')
+        source = renderer.render(self.CONTENT, 'en', template)
+
+        produced = LatexCompiler(settings).compile(source)
+
+        assert produced.exists()
+        assert produced.stat().st_size > 1000, 'a PDF with nothing in it is not a resume'

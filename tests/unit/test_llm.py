@@ -115,6 +115,19 @@ class TestSchema:
     def test_spoken_languages_are_not_the_models_to_choose(self):
         assert 'languages' not in resume_schema()['properties']
 
+    def test_the_reading_of_the_posting_is_not_optional(self):
+        # These three are the most expensive fields in the schema -- each needs
+        # the whole profile weighed against the whole posting -- and while they
+        # were optional that is exactly what a model dropped first. The page
+        # then drew a match score with an empty column beside it, so the one
+        # question somebody opens that screen to ask went unanswered while the
+        # flattering half was shown. An empty `gaps` is still a legal answer.
+        required = resume_schema()['required']
+
+        assert 'gaps' in required
+        assert 'match_score' in required
+        assert 'match_summary' in required
+
     def test_the_gemini_dialect_stringifies_maxitems(self):
         translated = to_gemini_dialect(resume_schema())
 

@@ -272,7 +272,74 @@ def test_a_webhook_for_another_integration_is_not_acted_on(paid_client: Any) -> 
     assert theirs.status_code == 202
 
 
-def test_the_appmax_routes_stay_unpublished_when_nothing_is_configured(client: Any) -> None:
-    """A deployment that sells nothing does not mint identifiers for strangers."""
-    assert client.post('/appmax/validate', json={}).status_code == 404
-    assert client.post('/appmax/webhook', json={}).status_code == 404
+def test_both_spellings_of_each_url_answer(paid_client: Any) -> None:
+    """The panel prefills one name and the docs use another.
+
+    `/appmax/health` and `/appmax/webhooks` are what the installation form
+    suggests; `/appmax/validate` and `/appmax/webhook` are what the reference
+    calls them. Whichever gets typed into that form has to work: a 404 on the
+    validation URL aborts the whole installation with a 500 that says nothing
+    about a path.
+    """
+    minted = paid_client.post('/appmax/health', json={'app_id': 699})
+    delivered = paid_client.post('/appmax/webhooks', json={
+        'event': 'order_paid',
+        'event_type': 'order',
+        'app_id': APP_UUID,
+        'external_key': EXTERNAL_KEY,
+        'data': {'id': 113},
+    })
+
+    assert minted.status_code == 200
+    assert uuid.UUID(minted.json['external_id'])
+    assert delivered.status_code == 200
+
+
+def test_the_urls_answer_before_the_app_exists_in_the_panel(
+    tmp_path: Path, profile_path: Path, database_url: str
+) -> None:
+    """An ordering problem, and the reason the gate is not the app credentials.
+
+    Pasting these URLs into Appmax's form is what creates the app; the
+    credentials only exist afterwards. Gated on them, the validation URL is a
+    404 at exactly the moment it has to be a 200.
+
+    ``APPMAX_EXTERNAL_KEY`` is enough, and it is a name this deployment picks
+    for itself rather than one the panel hands out.
+    """
+    from app import create_app
+
+    settings = Settings(
+        profile=profile_path,
+        database_url=database_url,
+        output=tmp_path / 'compilations',
+        frontend=tmp_path / 'no-build',
+        secret_key='test-secret',
+        background=False,
+        oidc_provider_names=(),
+        credits_enabled=None,
+        bedrock_api_key='',
+        gemini_api_key='',
+        pinecone_api_key='',
+        otlp_endpoint='',
+        appmax_external_key='appli',
+        appmax_installation=tmp_path / 'appmax-installation.json',
+    )
+    application = create_app(settings)
+    application.config['TESTING'] = True
+
+    assert settings.appmax_installable is False
+    assert settings.appmax_configured is True
+    assert application.test_client().post('/appmax/health', json={'app_id': 1}).status_code == 200
+
+
+def test_the_appmax_routes_stay_unpublished_when_nothing_is_configured(anonymous: Any) -> None:
+    """A deployment that sells nothing does not mint identifiers for strangers.
+
+    Asked without a session, because these are the two routes a payment
+    provider calls and a provider has no cookie. A signed-in client gets 403
+    from the CSRF check before routing ever happens, which would make this pass
+    or fail for a reason that has nothing to do with what it is asking.
+    """
+    assert anonymous.post('/appmax/validate', json={}).status_code == 404
+    assert anonymous.post('/appmax/webhook', json={}).status_code == 404

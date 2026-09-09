@@ -1,4 +1,4 @@
-"""The checkout: Pix charged here, card sent to the provider's page."""
+"""The checkout. Both methods are charged here; nobody is sent anywhere."""
 
 from __future__ import annotations
 
@@ -14,6 +14,38 @@ from tests.appmax_server import (
     MERCHANT_CLIENT_SECRET,
     FakeAppmaxServer,
 )
+
+
+def keys_anywhere(calls) -> set:
+    """Every key name in every request body, however deeply nested."""
+    found: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            found.update(node)
+
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for call in calls:
+        walk(call.body)
+
+    return found
+
+
+CARD_BUYER = {
+    'plan': 'starter',
+    'method': 'card',
+    'name': 'Test Person',
+    'phone': '(31) 98888-7777',
+    'document': '123.456.789-09',
+    # What Appmax JS hands back in the browser. The pan and the CVV went from
+    # the page straight to the provider; this is all that reaches the server.
+    'card_token': '422146c7523a46119d6073ea56193913',
+}
 
 PIX_BUYER = {
     'plan': 'search',
@@ -120,7 +152,10 @@ class TestPix:
         body = buyer.get(f"/api/checkout/{started['purchase_id']}").get_json()
 
         assert body['status'] == 'awaiting_payment'
-        assert body['balance'] == 3, 'nothing granted while it is pending'
+        # Zero, and that is the assertion: an account starts empty, so a
+        # pending Pix that had granted anything would show as any balance at
+        # all rather than as a number that happens to be wrong.
+        assert body['balance'] == 0, 'nothing granted while it is pending'
 
     def test_and_grants_the_credits_once_the_provider_says_paid(self, buyer, post, appmax):
         started = post(buyer, '/api/checkout', json=PIX_BUYER).get_json()
@@ -168,26 +203,66 @@ class TestPix:
 
 
 class TestCard:
-    def test_it_answers_with_the_hosted_page(self, buyer, post):
-        # Taking a card number here would put this server in PCI scope to sell
-        # a PDF.
-        body = post(buyer, '/api/checkout', json={'plan': 'starter', 'method': 'card'}).get_json()
+    """Charged in the page, from a token. The buyer never leaves."""
 
-        assert body['status'] == 'redirect'
-        assert body['checkout_url'].startswith('http')
+    def test_a_tokenised_card_is_charged_and_the_credits_land(self, buyer, post) -> None:
+        body = post(buyer, '/api/checkout', json=CARD_BUYER).get_json()
+
+        assert body['status'] == 'paid'
+        assert body['order_id']
         assert body['pix_code'] == ''
+        assert 'approved' in body['message'].lower()
+        assert buyer.get('/api/credits').get_json()['balance'] >= 15
 
-    def test_the_link_offers_card_and_boleto(self, buyer, post, appmax):
-        post(buyer, '/api/checkout', json={'plan': 'starter', 'method': 'card'})
+    def test_the_token_travels_and_the_card_number_never_does(self, buyer, post, appmax) -> None:
+        """The one property this whole design exists for."""
+        post(buyer, '/api/checkout', json=CARD_BUYER)
 
-        sent = appmax.recording.to('/v1/payment-link')[-1].body
-        assert sent['payments'] == ['credit-card', 'boleto']
-        assert sent['value'] == 2490
+        sent = appmax.recording.to('/v1/payments/credit-card')[-1].body
+        card = sent['payment_data']['credit_card']
 
-    def test_the_message_says_where_the_card_goes(self, buyer, post):
-        body = post(buyer, '/api/checkout', json={'plan': 'starter', 'method': 'card'}).get_json()
+        assert card['token'] == CARD_BUYER['card_token']
+        assert card['installments'] == 1
+        # Nowhere in the whole checkout, not just in this call. Keyed rather
+        # than by substring: `document_number` contains the word and is fine.
+        assert keys_anywhere(appmax.recording.calls) & {'number', 'cvv', 'card_number'} == set()
 
-        assert 'não passa por aqui' in body['message']
+    def test_the_order_is_read_back_rather_than_the_201_believed(self, buyer, post, appmax) -> None:
+        """An authorisation is not a capture. The order is what says which."""
+        appmax.order_status = 'autorizado'
+
+        body = post(buyer, '/api/checkout', json=CARD_BUYER).get_json()
+
+        assert body['status'] == 'refused'
+        assert body['order_status'] == 'autorizado'
+        assert buyer.get('/api/credits').get_json()['balance'] == 0
+
+    def test_a_refused_card_charges_nothing_and_says_so(self, buyer, post, appmax) -> None:
+        appmax.order_status = 'cancelado'
+
+        body = post(buyer, '/api/checkout', json=CARD_BUYER).get_json()
+
+        assert body['status'] == 'refused'
+        assert 'refused' in body['message'].lower()
+        assert buyer.get('/api/credits').get_json()['balance'] == 0
+
+    def test_a_card_with_no_token_is_refused_before_anything_is_created(
+        self, buyer, post, appmax
+    ) -> None:
+        """The page has to run Appmax JS. Without it there is nothing to charge,
+        and no customer or order should be left behind by the attempt."""
+        answer = post(buyer, '/api/checkout', json={**CARD_BUYER, 'card_token': ''})
+
+        assert answer.status_code == 422
+        assert 'Appmax JS' in answer.get_json()['error']
+        assert appmax.recording.to('/v1/orders') == []
+
+    def test_installments_are_passed_through(self, buyer, post, appmax) -> None:
+        post(buyer, '/api/checkout', json={**CARD_BUYER, 'installments': 3})
+
+        sent = appmax.recording.to('/v1/payments/credit-card')[-1].body
+
+        assert sent['payment_data']['credit_card']['installments'] == 3
 
 
 class TestRefusals:
@@ -208,7 +283,7 @@ class TestWithoutAProvider:
         body = post(metered_client, '/api/checkout', json=PIX_BUYER).get_json()
 
         assert body['status'] == 'fulfilled'
-        assert 'sem cobrança' in body['message']
+        assert 'without charge' in body['message']
 
 
 @pytest.fixture

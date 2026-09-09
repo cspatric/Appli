@@ -22,7 +22,7 @@ import json
 
 import pytest
 
-from app.application.content_selector import LlmContentSelector
+from app.application.selection_graph import GraphContentSelector
 from app.config import ROOT
 from app.domain.fidelity import ProfileFidelityChecker
 from app.domain.models import ResumeContent
@@ -37,7 +37,7 @@ from tests.unit.test_use_cases import StubChain, StubChecker
 
 pytestmark = pytest.mark.benchmark
 
-TEMPLATES = ROOT / 'templates'
+TEMPLATES = ROOT / 'resources' / 'templates'
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ class TestHotPaths:
 
     def test_building_the_prompt(self, benchmark, profile):
         chain = StubChain({'title': 'T', 'summary': 'S', 'skills': [], 'experience': [], 'rationale': 'R'})
-        selector = LlmContentSelector(profile, chain, StubChecker())
+        selector = GraphContentSelector(profile, chain, StubChecker())
 
         benchmark(selector.select, POSTING, 'en')
 

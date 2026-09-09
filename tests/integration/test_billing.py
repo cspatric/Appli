@@ -26,8 +26,30 @@ def metered(secured_settings, identity_provider, stub_selector):
 def buyer(metered, sign_in):
     client = metered.test_client()
     sign_in(client)
+    with_material(client)
 
     return client
+
+
+def with_material(client) -> None:
+    """Give the signed-in account something to build a resume from.
+
+    Generating is refused outright on an empty profile, before the credit moves
+    — see `domain/readiness.py`. These tests are about what the credit does, so
+    they need an account that can get past that: one skill is enough, and it
+    goes in through the API because whose rows these are is decided by the
+    request.
+
+    The CSRF header is built here rather than borrowing the `post` fixture:
+    that fixture takes the *other* application fixture with it, and two apps on
+    one test schema is a different test than the one being written.
+    """
+    cookie = client.get_cookie('XSRF-TOKEN')
+    client.put(
+        '/api/profile/skills',
+        json={'skills': [{'label': 'Backend', 'technologies': 'Python'}]},
+        headers={'X-CSRF-Token': cookie.value} if cookie else {},
+    )
 
 
 def balance(client) -> int:
@@ -125,6 +147,7 @@ class TestRefunds:
 
         client = metered.test_client()
         sign_in(client)
+        with_material(client)
         post(client, '/api/resumes', json={'job_posting': POSTING})
 
         assert balance(client) == WELCOME_CREDITS
@@ -137,6 +160,7 @@ class TestRefunds:
 
         client = metered.test_client()
         sign_in(client)
+        with_material(client)
         post(client, '/api/resumes', json={'job_posting': POSTING})
 
         reasons = [entry['reason'] for entry in client.get('/api/credits').get_json()['history']]
@@ -152,6 +176,7 @@ class TestRefunds:
 
         client = metered.test_client()
         sign_in(client)
+        with_material(client)
         resume_id = post(client, '/api/resumes', json={'job_posting': POSTING}).get_json()['id']
 
         services.billing.refund(f'{services.settings.oidc_redirect_base}#x', resume_id)

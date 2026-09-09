@@ -6,14 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from app.application.content_selector import LlmContentSelector
 from app.application.generate_resume import GenerateResume
 from app.application.sign_in import SignIn
-from app.domain.errors import AccessDenied, AuthenticationFailed, CompilationFailed, MalformedContent
+from app.domain.errors import AccessDenied, AuthenticationFailed, CompilationFailed
 from app.domain.models import Identity, LoginAttempt, ResumeContent, ResumeStatus
 from app.infrastructure.llm.chain import ChainAnswer
 from app.infrastructure.persistence.postgres_repository import PostgresResumeRepository
-from app.infrastructure.profile.yaml_profile import YamlProfile
 
 
 class StubChain:
@@ -30,13 +28,20 @@ class StubChecker:
     def __init__(self, findings=()):
         self.findings = list(findings)
 
-    def check(self, content):
+    def check(self, content, owner=None):
+        self.owner = owner
+
         return self.findings
 
 
 class StubRenderer:
-    def render(self, content, language):
-        return f'%tex {language}'
+    def render(self, content, language, template=None, owner=None):
+        # ``owner`` is taken and remembered rather than ignored: the renderer
+        # reads the header out of that account's profile, and a double that
+        # drops the argument is a double that would not notice it going away.
+        self.owner = owner
+
+        return f'%tex {language} {template or "classic"}'
 
 
 class StubCompiler:
@@ -56,60 +61,6 @@ class StubCompiler:
         return None
 
 
-class TestContentSelector:
-    @pytest.fixture
-    def profile(self, profile_path):
-        return YamlProfile(profile_path)
-
-    def payload(self, **overrides):
-        base = {'title': 'T', 'summary': 'A summary.', 'skills': [], 'experience': [], 'rationale': 'R'}
-        base.update(overrides)
-
-        return base
-
-    def test_the_prompt_carries_the_material_and_the_posting(self, profile):
-        chain = StubChain(self.payload())
-        LlmContentSelector(profile, chain, StubChecker()).select('POSTING TEXT', 'en')
-
-        assert 'POSTING TEXT' in chain.prompt
-        assert 'Acme' in chain.prompt          # the material
-        assert 'Python (FastAPI)' in chain.prompt  # the skills
-
-    def test_the_shape_travels_as_a_schema_not_as_prose(self, profile):
-        chain = StubChain(self.payload())
-        LlmContentSelector(profile, chain, StubChecker()).select('posting', 'en')
-
-        assert chain.schema['properties']['experience']['maxItems'] == 4
-
-    def test_the_requested_language_is_named_in_the_prompt(self, profile):
-        chain = StubChain(self.payload())
-        LlmContentSelector(profile, chain, StubChecker()).select('posting', 'pt')
-
-        assert 'Write everything in Portuguese' in chain.prompt
-
-    def test_extra_instructions_reach_the_model(self, profile):
-        chain = StubChain(self.payload())
-        LlmContentSelector(profile, chain, StubChecker()).select('posting', 'en', 'Lean on RAG.')
-
-        assert 'Lean on RAG.' in chain.prompt
-
-    def test_an_answer_with_no_summary_is_rejected(self, profile):
-        chain = StubChain(self.payload(summary=''))
-
-        with pytest.raises(MalformedContent):
-            LlmContentSelector(profile, chain, StubChecker()).select('posting', 'en')
-
-    def test_the_fidelity_findings_travel_with_the_content(self, profile):
-        from app.domain.models import FidelityFinding
-
-        finding = FidelityFinding(field='skills[0]', value='Kubernetes', reason='invented')
-        content = LlmContentSelector(profile, StubChain(self.payload()),
-                                     StubChecker([finding])).select('posting', 'en')
-
-        assert content.findings == [finding]
-        assert content.provider == 'stub'
-
-
 class TestGenerateResume:
     @pytest.fixture
     def repository(self, database):
@@ -127,7 +78,7 @@ class TestGenerateResume:
 
     def test_a_finished_generation_is_ready_and_titled_by_the_model(self, repository):
         resume_id = repository.create(title='placeholder', language='en',
-                                      job_posting='x' * 60, notes=None)
+                                      job_posting='x' * 60, notes=None).id
         GenerateResume(repository, self.Selector(), StubRenderer(), StubCompiler()).execute(resume_id)
 
         stored = repository.find(resume_id)
@@ -136,7 +87,7 @@ class TestGenerateResume:
         assert stored.token == 'token-dir'
 
     def test_a_model_failure_is_recorded_and_does_not_escape(self, repository):
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         selector = self.Selector(error=RuntimeError('quota exhausted'))
 
         GenerateResume(repository, selector, StubRenderer(), StubCompiler()).execute(resume_id)
@@ -148,14 +99,14 @@ class TestGenerateResume:
     def test_the_tex_survives_a_compilation_failure(self, repository):
         # The model already answered and was paid for; that work is not thrown
         # away because LaTeX is missing.
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         compiler = StubCompiler(error=CompilationFailed('no compiler'))
 
         GenerateResume(repository, self.Selector(), StubRenderer(), compiler).execute(resume_id)
 
         stored = repository.find(resume_id)
         assert stored.status is ResumeStatus.FAILED
-        assert stored.latex == '%tex en'
+        assert stored.latex == '%tex en classic'
 
     def test_a_missing_resume_is_not_an_error(self, repository):
         GenerateResume(repository, self.Selector(), StubRenderer(), StubCompiler()).execute(999)
@@ -305,7 +256,7 @@ class TestIdempotency:
         return GenerateResume(repository, selector, StubRenderer(), compiler), selector, compiler
 
     def test_a_redelivered_task_does_not_call_the_model_twice(self, repository):
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         use_case, selector, _ = self.build(repository)
 
         assert use_case.choose_content(resume_id) is True
@@ -313,7 +264,7 @@ class TestIdempotency:
         assert selector.calls == 1
 
     def test_a_redelivered_task_does_not_recompile_a_pdf_that_exists(self, repository):
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         compiler = self.CountingCompiler(existing=Path('/tmp/token-dir/resume.pdf'))  # noqa: S108
         use_case, _, _ = self.build(repository, compiler=compiler)
         use_case.choose_content(resume_id)
@@ -323,7 +274,7 @@ class TestIdempotency:
         assert compiler.calls == 0
 
     def test_but_it_does_recompile_one_that_aged_off_disk(self, repository):
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         use_case, _, compiler = self.build(repository)
         use_case.choose_content(resume_id)
         repository.update(resume_id, token='swept-away')
@@ -336,14 +287,14 @@ class TestIdempotency:
         # answered, LaTeX was missing, and the retry must not re-buy the answer.
         from app.domain.errors import CompilerMissing
 
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         broken = self.CountingCompiler()
         broken.compile = lambda latex: (_ for _ in ()).throw(CompilerMissing('no compiler'))
         use_case, selector, _ = self.build(repository, compiler=broken)
 
         use_case.execute(resume_id)
         assert repository.find(resume_id).status is ResumeStatus.FAILED
-        assert repository.find(resume_id).latex == '%tex en'
+        assert repository.find(resume_id).latex == '%tex en classic'
 
         use_case, _, _ = self.build(repository, selector=selector)
         use_case.execute(resume_id)
@@ -354,7 +305,7 @@ class TestIdempotency:
     def test_compiling_before_the_content_step_says_so(self, repository):
         from app.domain.errors import ResumeError
 
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         use_case, _, _ = self.build(repository)
 
         with pytest.raises(ResumeError, match='content step has not run'):
@@ -362,7 +313,7 @@ class TestIdempotency:
 
     def test_a_failure_can_be_recorded_from_outside(self, repository):
         # A task that ran out of retries has nowhere else to write the outcome.
-        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None)
+        resume_id = repository.create(title='T', language='en', job_posting='x' * 60, notes=None).id
         use_case, _, _ = self.build(repository)
 
         use_case.fail(resume_id, RuntimeError('gave up after 3 attempts'))

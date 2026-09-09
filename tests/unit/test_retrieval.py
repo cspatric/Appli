@@ -306,3 +306,163 @@ class TestTheStoreFactory:
         from app.infrastructure.vectors.pinecone_store import PineconeVectorStore
 
         assert isinstance(self.build(pinecone_api_key='pcsk_fake'), PineconeVectorStore)
+
+
+class TestTheCallsMadeToPinecone:
+    """The adapter against a fake client shaped like the v10 SDK.
+
+    This does not test Pinecone. It tests the calls *this* code makes, which is
+    the half that can be wrong without an account: a keyword the SDK renamed, a
+    metadata value of a type the service rejects, a filter in the wrong dialect.
+    Those are mistakes that only surface on the first real connection, and this
+    is what makes them surface here instead.
+
+    What it deliberately cannot check is the service's own behaviour — that an
+    upsert is visible to the next query, that cosine ranks the way the docs say.
+    Only a key can answer those.
+    """
+
+    @pytest.fixture
+    def fake_pinecone(self, monkeypatch):
+        import sys
+        import types
+
+        recorded: list[tuple] = []
+
+        class FakeIndex:
+            def upsert(self, vectors, namespace):
+                recorded.append(('upsert', vectors, namespace))
+
+            def query(self, vector, top_k, namespace, include_values, include_metadata, filter):
+                recorded.append(('query', top_k, namespace, filter))
+
+                return {'matches': [
+                    {'id': 'experience:7', 'score': 0.83,
+                     'metadata': {'kind': 'experience', 'row_id': 7}},
+                ]}
+
+            def delete(self, ids, namespace):
+                recorded.append(('delete', ids, namespace))
+
+        class FakeClient:
+            def __init__(self, api_key=None, **kwargs):
+                recorded.append(('client', api_key))
+
+            def has_index(self, name):
+                recorded.append(('has_index', name))
+
+                return False
+
+            def create_index(self, **kwargs):
+                recorded.append(('create_index', kwargs))
+
+            def Index(self, name='', host='', **kwargs):  # noqa: N802 - the SDK's own name
+                recorded.append(('index', name))
+
+                return FakeIndex()
+
+        module = types.ModuleType('pinecone')
+        module.Pinecone = FakeClient
+        module.ServerlessSpec = lambda cloud, region: {'cloud': cloud, 'region': region}
+        monkeypatch.setitem(sys.modules, 'pinecone', module)
+
+        return recorded
+
+    def store(self, **overrides):
+        from app.config import Settings
+        from app.infrastructure.vectors.pinecone_store import PineconeVectorStore
+
+        base = {'pinecone_api_key': 'pcsk_fake', 'pinecone_index': 'appli-profile',
+                'pinecone_cloud': 'aws', 'pinecone_region': 'us-east-1'}
+        base.update(overrides)
+
+        return PineconeVectorStore(Settings(**base), dimensions=1024)
+
+    def chunk(self, **metadata):
+        base = {'kind': 'experience', 'row_id': 7, 'vector': [0.1] * 1024}
+        base.update(metadata)
+
+        return Chunk(id='experience:7', kind='experience', text='t', metadata=base)
+
+    def test_the_index_is_created_on_first_use_with_the_right_width(self, fake_pinecone):
+        self.store().upsert('user-1', [self.chunk()])
+
+        created = next(call for call in fake_pinecone if call[0] == 'create_index')
+
+        assert created[1]['dimension'] == 1024
+        assert created[1]['metric'] == 'cosine'
+
+    def test_and_in_the_only_region_the_free_tier_allows(self, fake_pinecone):
+        # The Starter plan creates serverless indexes in aws/us-east-1 and
+        # nowhere else, so those are the defaults rather than a preference.
+        self.store().upsert('user-1', [self.chunk()])
+
+        created = next(call for call in fake_pinecone if call[0] == 'create_index')
+
+        assert created[1]['spec'] == {'cloud': 'aws', 'region': 'us-east-1'}
+
+    def test_the_vector_goes_up_under_the_owners_namespace(self, fake_pinecone):
+        self.store().upsert('user-1', [self.chunk()])
+
+        _, vectors, namespace = next(call for call in fake_pinecone if call[0] == 'upsert')
+
+        assert namespace == 'user-1'
+        assert vectors[0]['id'] == 'experience:7'
+        assert len(vectors[0]['values']) == 1024
+
+    def test_the_text_is_not_stored_alongside_the_vector(self, fake_pinecone):
+        # What comes back is an id, and the selector resolves it against the
+        # profile it already loaded -- so the prompt cannot receive a stale copy
+        # of a record that has since been edited.
+        self.store().upsert('user-1', [self.chunk()])
+
+        _, vectors, _ = next(call for call in fake_pinecone if call[0] == 'upsert')
+
+        assert 'vector' not in vectors[0]['metadata']
+        assert 't' not in vectors[0]['metadata'].values()
+
+    def test_metadata_values_are_types_the_service_accepts(self, fake_pinecone):
+        # Pinecone takes strings, numbers, booleans and lists of strings. A None
+        # is rejected for the whole request, which is why they are dropped.
+        self.store().upsert('user-1', [self.chunk(row_id=None, label='Backend', position=2)])
+
+        _, vectors, _ = next(call for call in fake_pinecone if call[0] == 'upsert')
+
+        assert 'row_id' not in vectors[0]['metadata']
+        for value in vectors[0]['metadata'].values():
+            assert isinstance(value, (str, int, float, bool, list)), value
+
+    def test_a_search_asks_the_owners_namespace_and_reads_the_matches_back(self, fake_pinecone):
+        found = self.store().search('user-1', [0.1] * 1024, limit=8, kind='experience')
+
+        _, top_k, namespace, filter_ = next(call for call in fake_pinecone if call[0] == 'query')
+
+        assert (top_k, namespace) == (8, 'user-1')
+        assert filter_ == {'kind': {'$eq': 'experience'}}
+        assert [(one.id, one.kind, one.row_id) for one in found] == [('experience:7', 'experience', 7)]
+
+    def test_an_unfiltered_search_sends_no_filter_at_all(self, fake_pinecone):
+        self.store().search('user-1', [0.1] * 1024, limit=8)
+
+        _, _, _, filter_ = next(call for call in fake_pinecone if call[0] == 'query')
+
+        assert filter_ is None
+
+    def test_a_signed_out_instance_still_gets_a_namespace(self, fake_pinecone):
+        # Never the empty string, which is Pinecone's own default namespace.
+        self.store().upsert(None, [self.chunk()])
+
+        _, _, namespace = next(call for call in fake_pinecone if call[0] == 'upsert')
+
+        assert namespace == 'local'
+
+    def test_the_client_is_built_once_however_many_calls_follow(self, fake_pinecone):
+        # Two generations can start together, and create_index is not something
+        # to call twice.
+        store = self.store()
+        store.upsert('user-1', [self.chunk()])
+        store.search('user-1', [0.1] * 1024, limit=4)
+        store.forget('user-1', ['experience:7'])
+
+        assert len([call for call in fake_pinecone if call[0] == 'client']) == 1
+        assert len([call for call in fake_pinecone if call[0] == 'create_index']) == 1

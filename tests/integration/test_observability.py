@@ -55,12 +55,21 @@ class TestTheMetricsEndpoint:
 
         assert counted == []
 
-    def test_a_404_is_counted_as_unknown_rather_than_dropped(self, client):
+    def test_a_404_is_counted_rather_than_dropped(self, client):
         # A burst of these is somebody scanning, which is worth being able to
         # see rather than losing because no route matched.
+        #
+        # The label used to be `unknown`, which is what Flask reports when
+        # nothing matched at all. Nothing is unmatched any more: the front end's
+        # routes are real paths, so `spa.py` has a catch-all and every stray
+        # path reaches it. What separates a scan from a page load is now the
+        # status beside it -- the catch-all answers 200 with the application for
+        # a front-end route and 404 for anything under a path this server owns.
         client.get('/api/no-such-thing')
+        published = client.get('/metrics').get_data(as_text=True)
 
-        assert 'endpoint="unknown"' in client.get('/metrics').get_data(as_text=True)
+        assert 'endpoint="spa.application"' in published
+        assert 'status="404"' in published
 
     def test_it_can_be_switched_off(self, settings):
         from app import create_app

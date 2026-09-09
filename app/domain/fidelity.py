@@ -37,11 +37,6 @@ from .ports import ProfileReader
 
 YEAR = re.compile(r'\b(?:19|20)\d{2}\b')
 
-#: Shortest name compared as a whole string. Below this, only whole-word
-#: matching is safe: by substring, "Go" would match "Django" and an invented
-#: language would sail through.
-MIN_SUBSTRING_LENGTH = 4
-
 
 def normalise(text: Any) -> str:
     """Lowercase, unaccented, unpunctuated: enough to compare names.
@@ -165,8 +160,12 @@ class ProfileFidelityChecker:
     def __init__(self, profile: ProfileReader) -> None:
         self._profile = profile
 
-    def check(self, content: ResumeContent) -> list[FidelityFinding]:
-        index = _ProfileIndex(self._profile)
+    def check(self, content: ResumeContent, owner: str | None = None) -> list[FidelityFinding]:
+        # Bound to the account whose resume this is. Checking against an
+        # unbound profile would let one account's records vouch for another's
+        # claims — which is the check saying "backed by the profile" about a
+        # profile that is not theirs.
+        index = _ProfileIndex(self._profile.for_owner(owner))
 
         return [
             *self._check_experience(content, index),

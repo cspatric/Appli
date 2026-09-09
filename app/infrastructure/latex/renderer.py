@@ -3,8 +3,9 @@
 The AI returns data, never LaTeX. That is deliberate: a model writing raw LaTeX
 gets an escape wrong, forgets to close an environment, and brings the
 compilation down for a reason that has nothing to do with the content. Here it
-chooses what goes in and how it reads, and the layout always comes out of the
-same template.
+chooses what goes in and how it reads, and the layout comes out of one of the
+templates in ``domain/resume_templates.py`` -- three preambles over one shared
+body, so a layout differs in its geometry and never in what it says.
 
 Rendering and compiling are two classes because they are two responsibilities
 with two failure modes: a template that does not render is a programming error,
@@ -20,16 +21,28 @@ from jinja2 import ChainableUndefined, Environment, FileSystemLoader
 
 from ...config import Settings
 from ...domain.models import ResumeContent
-from ...domain.ports import ProfileReader
+from ...domain.ports import ProfileReader, ResumeModelReader
+from ...domain.resume_templates import template_of
 from .escaping import escape, escape_url
 
 
 class LatexRenderer:
     """Renders chosen content into a LaTeX document. Implements ``DocumentRenderer``."""
 
-    def __init__(self, settings: Settings, profile: ProfileReader, template_folder: Path) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        profile: ProfileReader,
+        template_folder: Path,
+        models: ResumeModelReader | None = None,
+    ) -> None:
         self._settings = settings
         self._profile = profile
+        # Optional, and its absence means the built-in list answers instead:
+        # the evaluation suite and the unit tests render with no pool behind
+        # them, and a renderer that required a database to lay out a page would
+        # make those two carry one for nothing.
+        self._models = models
 
         # Delimiters are swapped: ``{`` and ``}`` are LaTeX syntax, and Jinja's
         # defaults (``{{``, ``{%``) collide with ``\command{{...}}`` and with any
@@ -59,10 +72,28 @@ class LatexRenderer:
         self._jinja.filters['tex'] = escape
         self._jinja.filters['url'] = escape_url
 
-    def render(self, content: ResumeContent, language: str) -> str:
-        header = self._profile.header(language)
+    def render(
+        self,
+        content: ResumeContent,
+        language: str,
+        template: str | None = None,
+        owner: str | None = None,
+    ) -> str:
+        """The chosen content, in the chosen layout.
 
-        return self._jinja.get_template('resume.tex.j2').render(
+        Which layout is a code on the resume row, resolved here rather than in
+        the caller: a row can name a template that has since been retired, and
+        the honest answer to that is the default layout, not a 500 on a PDF
+        somebody generated months ago.
+        """
+        # Bound before it is read. The header is somebody's name, address and
+        # phone number; an unbound profile here printed the first account's
+        # contact details on everybody's resume.
+        profile = self._profile.for_owner(owner)
+        header = profile.header(language)
+        file = self._models.file_for(template) if self._models else template_of(template).file
+
+        return self._jinja.get_template(file).render(
             header=header,
             title=content.title or header.get('title', ''),
             summary=content.summary,
@@ -72,6 +103,6 @@ class LatexRenderer:
             education=content.education,
             certificates=content.certificates,
             # Not from the model: fixed profile data, in the requested language.
-            languages=self._profile.spoken_languages(language),
+            languages=profile.spoken_languages(language),
             labels=self._settings.labels(language),
         )

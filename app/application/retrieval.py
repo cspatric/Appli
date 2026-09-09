@@ -72,7 +72,11 @@ class Retrieval:
         if not self.is_enabled:
             return 0
 
-        chunks = chunk_profile(self._profile.material('en').as_dict(), self._profile.skills())
+        # Bound to the account being indexed: the vectors are stored under
+        # that owner, and indexing an unbound profile would file one account's
+        # records under every account that ever triggered a build.
+        profile = self._profile.for_owner(owner)
+        chunks = chunk_profile(profile.material('en').as_dict(), profile.skills())
 
         return self._write(owner, chunks)
 

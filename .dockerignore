@@ -1,0 +1,35 @@
+# What the daemon does not need to see. Without this file the whole working
+# tree is uploaded as build context on every build -- the virtualenv included,
+# which is several hundred megabytes of packages the image installs itself.
+
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+.git/
+.gitignore
+
+# Secrets. An image is a tarball anyone who can pull it can read; the
+# environment comes from compose at run time, never from a layer.
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Compiled output and anything else written at run time.
+data/
+compilations/
+*.pdf
+*.log
+
+# The other repository's, and the editor's.
+node_modules/
+dist/
+.idea/
+.vscode/

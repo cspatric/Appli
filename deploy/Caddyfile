@@ -1,0 +1,56 @@
+# The public edge for appli.lat.
+#
+# Caddy rather than nginx for one reason: it gets and renews the certificate on
+# its own. Nothing here says "certbot", there is no cron to forget, and a
+# certificate that expires on a Sunday is the classic way a working system stops
+# being one.
+#
+# The domain is written out rather than taken from an environment variable
+# because that is what tells Caddy which certificate to ask for. Change it here
+# and in `OIDC_REDIRECT_BASE` together — the two disagreeing is a sign-in that
+# fails with an error from Google about a redirect URI nobody can find.
+
+appli.lat, www.appli.lat {
+	encode zstd gzip
+
+	# Two upstreams, one origin. That last part is the point: the browser sees
+	# a single site, so the session cookie stays same-site and the CSRF token
+	# behaves exactly as it does behind Vite's proxy in development. Split over
+	# two hostnames this would be a CORS configuration and a cookie story that
+	# differs between development and production.
+	#
+	# The API's paths are the ones listed, because the frontend's set is
+	# "everything else" — every route its router invents from now on lands on
+	# the application without this file being touched.
+	@api path /api/* /auth/* /appmax/* /openapi.json /docs /redoc /healthz /metrics
+
+	# `X-Forwarded-For`, `-Proto` and `-Host` are not set here on purpose:
+	# Caddy sends all three by default, and writing them out again earns a
+	# warning from `caddy validate`. The application reads them through
+	# `ProxyFix` — one hop trusted, which is exactly the one Caddy appends.
+	reverse_proxy @api api:5000
+
+	# The built single-page application, in its own container from its own
+	# repository. nginx inside it turns an unknown path into `index.html`, so a
+	# reload on a route is a route rather than a 404.
+	reverse_proxy web:80
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+# Grafana is deliberately NOT published here.
+#
+# The stack runs it with `GF_AUTH_ANONYMOUS_ORG_ROLE=Admin` and the login form
+# switched off, and its Postgres datasource connects with the application's own
+# credentials — which can write. Putting a name in front of that would hand
+# anybody who found it an admin console over the production database.
+#
+# Reach it through the host instead, which needs no open port at all:
+#
+#     ssh -N -L 3000:localhost:3000 you@appli.lat
+#
+# Publishing it properly means a password in the Grafana service, a Postgres
+# role with SELECT and nothing else, and only then a site block here.

@@ -1,0 +1,71 @@
+<#
+    Compact: the classic layout with the air taken out of it.
+
+    Same content, same order, same body file — smaller margins, 10pt, tighter
+    lists and a narrower date column. For a career that has stopped fitting on
+    one page, where the alternative is cutting a job that belongs on it.
+
+    Everything the layout changes lives in this preamble. See
+    `resume_body.tex.j2` for the part all three templates share.
+#>
+\documentclass[10pt,a4paper]{article}
+
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.15cm,top=0.9cm,bottom=1cm]{geometry}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{ragged2e}
+\usepackage{needspace}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+% The one typographic lever that buys a whole line back every few paragraphs.
+\linespread{0.96}
+
+% Small caps heading on a hairline: at this density a large heading would eat
+% the space the density was bought to save.
+\titleformat{\section}{\normalsize\scshape}{}{0pt}{}[\vspace{-5pt}\rule{\textwidth}{0.4pt}]
+\titlespacing*{\section}{0pt}{7pt}{4pt}
+
+\setlist[itemize]{leftmargin=1.2em,topsep=1pt,itemsep=0.5pt,parsep=0pt,label={$\bullet$}}
+
+\newlength{\datecolumn}
+\setlength{\datecolumn}{3.2cm}
+\newcommand{\tworows}[2]{%
+  \noindent%
+  \begin{minipage}[t]{\dimexpr\textwidth-\datecolumn-0.4cm\relax}\raggedright #1\end{minipage}%
+  \hfill%
+  \begin{minipage}[t]{\datecolumn}\raggedleft{\footnotesize #2}\end{minipage}%
+  \par%
+}
+
+\newcommand{\qualification}[3]{%
+  \needspace{2\baselineskip}%
+  \tworows{ {\small #1} }{#3}%
+  \noindent{\footnotesize\textbf{#2}}\par\vspace{3pt}%
+}
+
+\newcommand{\roleentry}[2]{%
+  \needspace{3\baselineskip}%
+  \tworows{\textbf{#1}}{#2}%
+  \vspace{1pt}%
+}
+
+\begin{document}
+
+{\centering
+  {\LARGE << header['name'] | tex >>}\par\vspace{2pt}
+  {\footnotesize << title | tex >> \textbar{} \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> } \textbar{} \href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> } \textbar{} \href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> }}\par
+  {\footnotesize << header['phone'] | tex >> \textbar{} << header['email'] | tex >>}\par
+}
+
+\vspace{7pt}
+{\justifying\noindent\small << summary | tex >>\par}
+
+<% include 'resume_body.tex.j2' %>
+
+\end{document}

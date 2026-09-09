@@ -1,0 +1,80 @@
+<#
+    Modern: sans-serif, one accent colour, the name on the left.
+
+    The accent is the same violet the application uses, and it is used in
+    exactly two places — the section headings and the rule under the name —
+    because a resume with a colour on every line is a resume that reads as a
+    brochure. Nothing exotic is loaded: `\sfdefault` is Latin Modern's own sans,
+    already installed wherever `lmodern` is, so this template costs no extra
+    download on the first compilation.
+
+    See `resume_body.tex.j2` for the part all three templates share.
+#>
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.7cm,top=1.4cm,bottom=1.4cm]{geometry}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{ragged2e}
+\usepackage{needspace}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\renewcommand{\familydefault}{\sfdefault}
+
+\definecolor{accent}{HTML}{6D28D9}
+\definecolor{muted}{HTML}{55556E}
+
+% Heading in the accent, no rule: the colour is the separator, and a coloured
+% heading over a hairline reads as two separators doing one job.
+\titleformat{\section}{\large\bfseries\color{accent}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{12pt}{5pt}
+
+\setlist[itemize]{leftmargin=1.4em,topsep=2pt,itemsep=1.5pt,parsep=0pt,label={\color{accent}$\bullet$}}
+
+\newlength{\datecolumn}
+\setlength{\datecolumn}{3.6cm}
+\newcommand{\tworows}[2]{%
+  \noindent%
+  \begin{minipage}[t]{\dimexpr\textwidth-\datecolumn-0.4cm\relax}\raggedright #1\end{minipage}%
+  \hfill%
+  \begin{minipage}[t]{\datecolumn}\raggedleft{\small\color{muted} #2}\end{minipage}%
+  \par%
+}
+
+\newcommand{\qualification}[3]{%
+  \needspace{2\baselineskip}%
+  \tworows{ {\small #1} }{#3}%
+  \noindent{\small\color{muted} #2}\par\vspace{5pt}%
+}
+
+\newcommand{\roleentry}[2]{%
+  \needspace{3\baselineskip}%
+  \tworows{\textbf{#1}}{#2}%
+  \vspace{2pt}%
+}
+
+\begin{document}
+
+{\Huge\bfseries << header['name'] | tex >>}\par\vspace{2pt}
+{\large\color{accent} << title | tex >>}\par\vspace{5pt}
+{\small\color{muted}
+  \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> } \textbar{}
+  \href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> } \textbar{}
+  \href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> } \textbar{}
+  << header['email'] | tex >> \textbar{} << header['phone'] | tex >>
+}\par
+\vspace{4pt}
+{\color{accent}\rule{\textwidth}{1.2pt}}
+
+\vspace{9pt}
+{\justifying\noindent\small << summary | tex >>\par}
+
+<% include 'resume_body.tex.j2' %>
+
+\end{document}

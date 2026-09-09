@@ -1,0 +1,160 @@
+<#
+    Sidebar: contact and skills down a tinted column, the story on the right.
+
+    Modelled on the two-column layout where everything scannable — how to reach
+    somebody, what they know, which languages they speak — sits in a narrow
+    tinted column, and the part that has to be read in order takes the wide one.
+
+    Built from two minipages rather than from `paracol` or `multicol`, which is
+    a real trade and worth naming: minipages cannot break across pages, so this
+    layout is a one-page document by construction. That is the right constraint
+    for the resume it is for, and `compact` is the template for a career that
+    has outgrown one page.
+
+    It does not include `resume_body.tex.j2` for the same reason `banner` does
+    not: the shared body assumes one full-width column, and here the content is
+    split between two. What is shared is the data; the arrangement is the
+    template's whole job.
+#>
+\documentclass[10.5pt,a4paper]{article}
+
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=0cm]{geometry}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{ragged2e}
+\usepackage{needspace}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\renewcommand{\familydefault}{\sfdefault}
+
+\definecolor{frame}{HTML}{1F6F6B}
+\definecolor{aside}{HTML}{EFEFF3}
+\definecolor{muted}{HTML}{55556E}
+
+\setlist[itemize]{leftmargin=1em,topsep=1pt,itemsep=1pt,parsep=0pt,label={\small$\bullet$}}
+
+% Headings: one for each column, because they sit at different sizes.
+\newcommand{\asidehead}[1]{%
+  \vspace{10pt}{\small\bfseries\MakeUppercase{#1}}\par\vspace{3pt}%
+}
+\newcommand{\mainhead}[1]{%
+  \needspace{3\baselineskip}%
+  \vspace{12pt}{\large\bfseries\MakeUppercase{#1}}\par
+  \vspace{-4pt}{\color{frame}\rule{2.2cm}{1.6pt}}\par\vspace{6pt}%
+}
+\newcommand{\dated}[3]{%
+  \needspace{2\baselineskip}%
+  {\small\color{muted} #3}\par
+  {\small\bfseries #1}\ifx\relax#2\relax\else{\small, #2}\fi\par\vspace{2pt}%
+}
+
+\begin{document}
+
+% The band across the top, which is what holds the two columns together as one
+% page. A rule rather than a coloured box around an empty minipage: the box
+% collapsed to a mark in the corner, because there was nothing in it to give it
+% a width.
+\noindent{\color{frame}\rule{\paperwidth}{7pt}}\par
+\vspace{2pt}
+
+\noindent
+% --- The aside -------------------------------------------------------------
+\begin{minipage}[t]{6.2cm}
+  \colorbox{aside}{%
+    \begin{minipage}[t]{\dimexpr6.2cm-2\fboxsep\relax}
+      \vspace{10pt}
+      \hspace{4pt}\begin{minipage}{\dimexpr\linewidth-12pt\relax}
+
+        {\large\bfseries << labels['contact'] | tex >>}\par\vspace{4pt}
+        {\small << header['email'] | tex >>}\par
+        {\small << header['phone'] | tex >>}\par
+        {\small\href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> }}\par
+        {\small\href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> }}\par
+        {\small\href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> }}\par
+
+<% if skills %>
+        \asidehead{<< labels['skills'] | tex >>}
+<% for group in skills %>
+        {\small\bfseries << group['label'] | tex >>}\par
+        {\small\color{muted} << group['technologies'] | tex >>}\par\vspace{4pt}
+<% endfor %>
+<% endif %>
+
+<% if languages %>
+        \asidehead{<< labels['languages'] | tex >>}
+<% for line in languages %>
+        {\small << line | tex >>}\par
+<% endfor %>
+<% endif %>
+
+<% if certificates %>
+        \asidehead{<< labels['certificates'] | tex >>}
+<% for item in certificates %>
+        {\small\bfseries << item['name'] | tex >>}\par
+        {\small\color{muted} << item['institution'] | tex >> \ · << item['period'] | tex >>}\par\vspace{3pt}
+<% endfor %>
+<% endif %>
+
+      \end{minipage}
+      \vspace{12pt}
+    \end{minipage}%
+  }
+\end{minipage}%
+\hspace{0.5cm}%
+% --- The story -------------------------------------------------------------
+\begin{minipage}[t]{\dimexpr\paperwidth-6.2cm-1.7cm\relax}
+  \vspace{10pt}
+  {\LARGE\bfseries\MakeUppercase{ << header['name'] | tex >> }}\par\vspace{2pt}
+  {\color{frame}\rule{2.2cm}{1.6pt}}\par\vspace{4pt}
+  {\normalsize\color{muted} << title | tex >> }\par
+
+<% if summary %>
+  \mainhead{<< labels['summary'] | tex >>}
+  {\justifying\noindent\small << summary | tex >>\par}
+<% endif %>
+
+<% if experience %>
+  \mainhead{<< labels['experience'] | tex >>}
+<% for item in experience %>
+  \dated{<< item['role'] | tex >>}{}{<< item['period'] | tex >>}
+<% if item['bullets'] %>
+  \begin{itemize}
+<% for bullet in item['bullets'] %>
+    \item {\small << bullet | tex >> }
+<% endfor %>
+  \end{itemize}
+<% endif %>
+  \vspace{4pt}
+<% endfor %>
+<% endif %>
+
+<% if projects %>
+  \mainhead{<< labels['projects'] | tex >>}
+<% for item in projects %>
+  \dated{<< item['name'] | tex >>}{}{<< item['period'] | tex >>}
+<% if item['bullets'] %>
+  \begin{itemize}
+<% for bullet in item['bullets'] %>
+    \item {\small << bullet | tex >> }
+<% endfor %>
+  \end{itemize}
+<% endif %>
+  \vspace{4pt}
+<% endfor %>
+<% endif %>
+
+<% if education %>
+  \mainhead{<< labels['education'] | tex >>}
+<% for item in education %>
+  \dated{<< item['course'] | tex >>}{<< item['institution'] | tex >>}{<< item['period'] | tex >>}
+<% endfor %>
+<% endif %>
+
+\end{minipage}
+
+\end{document}

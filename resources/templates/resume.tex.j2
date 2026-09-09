@@ -97,68 +97,6 @@
 \vspace{10pt}
 {\justifying\noindent\small << summary | tex >>\par}
 
-<% if skills %>
-\section*{ << labels['skills'] | tex >> }
-\begin{itemize}[label={},leftmargin=0.6em]
-<% for group in skills %>
-  \item {\small \textbf{ << group['label'] | tex >> }: << group['technologies'] | tex >> }
-<% endfor %>
-\end{itemize}
-<% endif %>
-
-<% if experience %>
-\section*{ << labels['experience'] | tex >> }
-<% for item in experience %>
-\roleentry{ << item['role'] | tex >> }{ << item['period'] | tex >> }
-<% if item['bullets'] %>
-\begin{itemize}
-<% for bullet in item['bullets'] %>
-  \item {\small << bullet | tex >> }
-<% endfor %>
-\end{itemize}
-<% endif %>
-\vspace{5pt}
-<% endfor %>
-<% endif %>
-
-<% if projects %>
-\section*{ << labels['projects'] | tex >> }
-<% for item in projects %>
-<% if item['link'] %>
-\roleentry{ << item['name'] | tex >> \hspace{4pt}{\small\normalfont\href{<< item['link'] | url >>}{(<< labels['view'] | tex >>)}} }{ << item['period'] | tex >> }
-<% else %>
-\roleentry{ << item['name'] | tex >> }{ << item['period'] | tex >> }
-<% endif %>
-<% if item['bullets'] %>
-\begin{itemize}
-<% for bullet in item['bullets'] %>
-  \item {\small << bullet | tex >> }
-<% endfor %>
-\end{itemize}
-<% endif %>
-\vspace{5pt}
-<% endfor %>
-<% endif %>
-
-<% if education %>
-\section*{ << labels['education'] | tex >> }
-<% for item in education %>
-\qualification{ << item['course'] | tex >> }{ << item['institution'] | tex >> }{ << item['period'] | tex >> }
-<% endfor %>
-<% endif %>
-
-<% if certificates %>
-\section*{ << labels['certificates'] | tex >> }
-<% for item in certificates %>
-\qualification{ << item['name'] | tex >> }{ << item['institution'] | tex >> }{ << item['period'] | tex >> }
-<% endfor %>
-<% endif %>
-
-<% if languages %>
-\section*{ << labels['languages'] | tex >> }
-<% for line in languages %>
-\noindent{\small << line | tex >> }\par
-<% endfor %>
-<% endif %>
+<% include 'resume_body.tex.j2' %>
 
 \end{document}

@@ -1,0 +1,80 @@
+<#
+    The body every layout shares.
+
+    The three templates differ in their preamble and in the block that prints
+    the name: page geometry, what a section heading looks like, how a role line
+    is built. From here down they are the same document, so this is one file
+    that all three include, and a fourth layout is a preamble rather than
+    another copy of these loops to drift out of step.
+
+    The macros used here -- \roleentry and \qualification -- are defined by
+    whichever preamble included this file. That is the seam: a layout redefines
+    what a role line looks like without touching what goes on it.
+
+    Every interpolation takes a filter, and which one depends on where it lands:
+    body text takes `tex`, anything inside an \href target takes `url`. There is
+    no unfiltered << >> in this file, and there must not be one.
+#>
+<% if skills %>
+\section*{ << labels['skills'] | tex >> }
+\begin{itemize}[label={},leftmargin=0.6em]
+<% for group in skills %>
+  \item {\small \textbf{ << group['label'] | tex >> }: << group['technologies'] | tex >> }
+<% endfor %>
+\end{itemize}
+<% endif %>
+
+<% if experience %>
+\section*{ << labels['experience'] | tex >> }
+<% for item in experience %>
+\roleentry{ << item['role'] | tex >> }{ << item['period'] | tex >> }
+<% if item['bullets'] %>
+\begin{itemize}
+<% for bullet in item['bullets'] %>
+  \item {\small << bullet | tex >> }
+<% endfor %>
+\end{itemize}
+<% endif %>
+\vspace{5pt}
+<% endfor %>
+<% endif %>
+
+<% if projects %>
+\section*{ << labels['projects'] | tex >> }
+<% for item in projects %>
+<% if item['link'] %>
+\roleentry{ << item['name'] | tex >> \hspace{4pt}{\small\normalfont\href{<< item['link'] | url >>}{(<< labels['view'] | tex >>)}} }{ << item['period'] | tex >> }
+<% else %>
+\roleentry{ << item['name'] | tex >> }{ << item['period'] | tex >> }
+<% endif %>
+<% if item['bullets'] %>
+\begin{itemize}
+<% for bullet in item['bullets'] %>
+  \item {\small << bullet | tex >> }
+<% endfor %>
+\end{itemize}
+<% endif %>
+\vspace{5pt}
+<% endfor %>
+<% endif %>
+
+<% if education %>
+\section*{ << labels['education'] | tex >> }
+<% for item in education %>
+\qualification{ << item['course'] | tex >> }{ << item['institution'] | tex >> }{ << item['period'] | tex >> }
+<% endfor %>
+<% endif %>
+
+<% if certificates %>
+\section*{ << labels['certificates'] | tex >> }
+<% for item in certificates %>
+\qualification{ << item['name'] | tex >> }{ << item['institution'] | tex >> }{ << item['period'] | tex >> }
+<% endfor %>
+<% endif %>
+
+<% if languages %>
+\section*{ << labels['languages'] | tex >> }
+<% for line in languages %>
+\noindent{\small << line | tex >> }\par
+<% endfor %>
+<% endif %>

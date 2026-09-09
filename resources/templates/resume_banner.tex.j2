@@ -1,0 +1,166 @@
+<#
+    Banner: a coloured band across the top, section labels in the margin.
+
+    Modelled on the layout where the name sits in a solid band and every
+    section announces itself in the left margin rather than above the text.
+    That margin is what makes it read as a form somebody filled in — the eye
+    goes down the labels and stops at the one it wants — and it is also why this
+    template does not include `resume_body.tex.j2`: the shared body puts a
+    heading above full-width text, and this one puts it beside.
+
+    The two-column measure comes from `paracol`-free minipages: a label box of
+    fixed width and the content box taking the rest. Nothing exotic is loaded —
+    xcolor and geometry were already here — so this still costs no extra
+    download on the first compilation.
+
+    No photograph, and that is a gap rather than a choice: the profile has no
+    picture in it, and inventing a placeholder would print a grey circle on
+    somebody's resume. When the profile grows a photo, this is the template
+    that wants it.
+#>
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=0cm,top=0cm,bottom=1.2cm]{geometry}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{ragged2e}
+\usepackage{needspace}
+\usepackage{changepage}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\renewcommand{\familydefault}{\sfdefault}
+
+\definecolor{band}{HTML}{1F6F6B}
+\definecolor{bandsoft}{HTML}{DCE9E8}
+\definecolor{label}{HTML}{1F6F6B}
+\definecolor{muted}{HTML}{55556E}
+
+\setlist[itemize]{leftmargin=1.2em,topsep=2pt,itemsep=1pt,parsep=0pt,label={\small$\bullet$}}
+
+% The margin label and the block beside it. #1 is the label, #2 the content.
+\newlength{\labelcolumn}
+\setlength{\labelcolumn}{3.9cm}
+\newcommand{\marginblock}[2]{%
+  \needspace{3\baselineskip}%
+  \noindent%
+  \begin{minipage}[t]{\labelcolumn}\raggedright{\small\bfseries\color{label}\MakeUppercase{#1}}\end{minipage}%
+  \hspace{0.5cm}%
+  % `\linewidth`, not `\textwidth`: the page has no margins (the band is
+  % full-bleed) and the body is inset by `adjustwidth`, so the text width is a
+  % whole page wider than the column actually available here.
+  \begin{minipage}[t]{\dimexpr\linewidth-\labelcolumn-0.5cm\relax}#2\end{minipage}%
+  \par\vspace{9pt}%
+}
+
+% A dated entry inside a content block: title in bold, date on the left margin
+% is already taken, so the date leads the line in muted type.
+\newcommand{\dated}[3]{%
+  \needspace{2\baselineskip}%
+  {\small\color{muted} #3}\par
+  {\small\bfseries #1}\ifx\relax#2\relax\else{\small\ – #2}\fi\par\vspace{2pt}%
+}
+
+\begin{document}
+
+% --- The band ---------------------------------------------------------------
+\noindent\colorbox{bandsoft}{%
+  \begin{minipage}[t]{\dimexpr\paperwidth-2\fboxsep\relax}
+    \vspace{6pt}
+    \centering{\small\color{muted}
+      << header['email'] | tex >> \quad\textbar\quad << header['phone'] | tex >> \quad\textbar\quad
+      \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> }
+    }
+    \vspace{6pt}
+  \end{minipage}%
+}\par
+\noindent\colorbox{band}{%
+  \begin{minipage}[t]{\dimexpr\paperwidth-2\fboxsep\relax}
+    \vspace{12pt}
+    \hspace{1.6cm}{\Huge\bfseries\color{white}\MakeUppercase{ << header['name'] | tex >> }}\par
+    \hspace{1.6cm}{\normalsize\color{white} << title | tex >> }
+    \vspace{12pt}
+  \end{minipage}%
+}\par
+
+\begin{adjustwidth}{1.6cm}{1.6cm}
+\vspace{16pt}
+
+<% if summary %>
+\marginblock{<< labels['summary'] | tex >>}{{\justifying\noindent\small << summary | tex >>\par}}
+<% endif %>
+
+<% if experience %>
+\marginblock{<< labels['experience'] | tex >>}{%
+<% for item in experience %>
+\dated{<< item['role'] | tex >>}{}{<< item['period'] | tex >>}
+<% if item['bullets'] %>
+\begin{itemize}
+<% for bullet in item['bullets'] %>
+  \item {\small << bullet | tex >> }
+<% endfor %>
+\end{itemize}
+<% endif %>
+\vspace{5pt}
+<% endfor %>
+}
+<% endif %>
+
+<% if projects %>
+\marginblock{<< labels['projects'] | tex >>}{%
+<% for item in projects %>
+\dated{<< item['name'] | tex >>}{}{<< item['period'] | tex >>}
+<% if item['link'] %>
+{\small\color{muted}\href{<< item['link'] | url >>}{ << item['link'] | tex >> }}\par
+<% endif %>
+<% if item['bullets'] %>
+\begin{itemize}
+<% for bullet in item['bullets'] %>
+  \item {\small << bullet | tex >> }
+<% endfor %>
+\end{itemize}
+<% endif %>
+\vspace{5pt}
+<% endfor %>
+}
+<% endif %>
+
+<% if education %>
+\marginblock{<< labels['education'] | tex >>}{%
+<% for item in education %>
+\dated{<< item['course'] | tex >>}{<< item['institution'] | tex >>}{<< item['period'] | tex >>}
+<% endfor %>
+}
+<% endif %>
+
+<% if certificates %>
+\marginblock{<< labels['certificates'] | tex >>}{%
+<% for item in certificates %>
+\dated{<< item['name'] | tex >>}{<< item['institution'] | tex >>}{<< item['period'] | tex >>}
+<% endfor %>
+}
+<% endif %>
+
+<% if skills %>
+\marginblock{<< labels['skills'] | tex >>}{%
+<% for group in skills %>
+{\small\bfseries << group['label'] | tex >>}\par
+{\small << group['technologies'] | tex >>}\par\vspace{4pt}
+<% endfor %>
+}
+<% endif %>
+
+<% if languages %>
+\marginblock{<< labels['languages'] | tex >>}{%
+<% for line in languages %>
+{\small << line | tex >>}\par
+<% endfor %>
+}
+<% endif %>
+
+\end{adjustwidth}
+\end{document}

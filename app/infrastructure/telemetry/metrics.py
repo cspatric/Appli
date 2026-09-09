@@ -39,11 +39,24 @@ could never do.
 
 from __future__ import annotations
 
+import os
+import secrets
 import time
 from typing import Any
 
 from flask import Flask, Response, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
+
+#: Where the workers pool their counters, when there is more than one of them.
+#:
+#: `prometheus_client` keeps its registry in process memory, and gunicorn runs
+#: two workers. A scrape reaches whichever one the socket hands it, so the
+#: dashboard shows one worker's half of the traffic -- and a different half
+#: every fifteen seconds, which reads as a service that keeps losing requests.
+#: Setting this makes each worker write its counters to a shared directory and
+#: the scrape read all of them. The directory is set in the Dockerfile, because
+#: that is where the number of workers is decided.
+MULTIPROC_DIR = 'PROMETHEUS_MULTIPROC_DIR'
 
 #: Buckets in seconds, chosen for what this application actually does. The
 #: default Prometheus buckets top out at 10s, which would put every single
@@ -98,6 +111,36 @@ model_tokens_total = Counter(
     ('provider', 'model', 'purpose', 'direction'),
 )
 
+rate_limited_total = Counter(
+    'resume_rate_limited_total',
+    'Requests refused by the rate limiter.',
+    # `scope` says which ceiling was hit -- the address or the account -- and
+    # the two mean different things: a burst of `ip` is somebody scanning, a
+    # burst of `account` is one customer with a script, and the response to
+    # each is not the same. Both are bounded to two values, so the label is
+    # free.
+    ('endpoint', 'scope'),
+)
+
+
+#: Addresses a scrape is allowed from when no token is configured. The two
+#: loopback forms, and nothing else: a deployment behind a proxy sees the
+#: proxy's address here, not the client's, so anything wider would be trusting
+#: a header somebody else can set.
+LOOPBACK = frozenset({'127.0.0.1', '::1'})
+
+
+def _may_scrape(token: str) -> bool:
+    """Whether this request may read the metrics. See ``prometheus``."""
+    if token:
+        presented = request.headers.get('Authorization', '')
+
+        # Compared in constant time. The comparison is short and the secret is
+        # low-value, so this is precaution rather than a fix -- and it is free.
+        return secrets.compare_digest(presented, f'Bearer {token}')
+
+    return (request.remote_addr or '') in LOOPBACK
+
 
 def install_metrics(app: Flask) -> None:
     """Time every request, and publish ``/metrics``.
@@ -143,7 +186,48 @@ def install_metrics(app: Flask) -> None:
 
     @app.route('/metrics', endpoint=METRICS_ENDPOINT)
     def prometheus() -> Any:
-        return Response(generate_latest(), mimetype=CONTENT_TYPE_LATEST)
+        """The scrape endpoint, which is not for the public.
+
+        It carries no personal data — the series are labelled by endpoint name,
+        provider and status, never by owner — and it was still the wrong thing
+        to serve to anybody who asked. Request counts, error rates, model spend
+        and the process's own memory are an operational map of the deployment,
+        and reading it is how somebody decides what to probe next.
+
+        Two ways in, and the order matters. A **token**, when one is
+        configured, because that is what works for a scraper on another host.
+        Otherwise **loopback only**, which is the right default for a laptop and
+        for a compose stack where Prometheus shares the network namespace — and
+        which fails closed on a public host rather than quietly staying open.
+
+        The refusal is 404 rather than 401. There is nothing to negotiate here
+        and no client that should retry with credentials; saying "this exists
+        and you may not have it" only confirms what is worth coming back for.
+        """
+        settings = app.extensions['resume_services'].settings
+
+        if not _may_scrape(settings.metrics_token):
+            return Response('Not Found', status=404, mimetype='text/plain')
+
+        return Response(_render(), mimetype=CONTENT_TYPE_LATEST)
+
+
+def _render() -> bytes:
+    """The exposition text, from this process or from all of them.
+
+    One process is the common case and needs nothing. With several, the numbers
+    only add up if they are collected from the shared directory -- see
+    ``MULTIPROC_DIR``.
+    """
+    if not os.environ.get(MULTIPROC_DIR):
+        return generate_latest()
+
+    from prometheus_client import CollectorRegistry, multiprocess  # noqa: PLC0415
+
+    registry = CollectorRegistry()
+    multiprocess.MultiProcessCollector(registry)
+
+    return generate_latest(registry)
 
 
 def observe_model_call(

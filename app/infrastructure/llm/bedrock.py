@@ -35,8 +35,9 @@ import httpx
 from ...config import Settings
 from ...domain.errors import ProviderError
 from ...domain.models import ModelUsage, ProviderAnswer
-from ...domain.resume_schema import TOOL_DESCRIPTION, TOOL_NAME
+from ...domain.resume_schema import tool_of
 from .parsing import extract_json
+
 
 #: How to demand the tool, firmest first.
 #:
@@ -49,11 +50,16 @@ from .parsing import extract_json
 #: Anthropic models already refuse forced tool choice and answer 400, and a 400
 #: does not announce what a model supports -- it only says this request will not
 #: do. Changing the model id in ``.env`` must not take generation down.
-TOOL_CHOICES: tuple[dict[str, Any], ...] = (
-    {'tool': {'name': TOOL_NAME}},
-    {'any': {}},
-    {'auto': {}},
-)
+#: The firmest form names the tool, so it cannot be a module constant any more:
+#: it has to be the name *this* schema declared. A hardcoded ``build_resume``
+#: against a toolConfig that publishes ``classify_input`` is a 400 that reads
+#: like the model refusing forced choice.
+def tool_choices(tool_name: str) -> tuple[dict[str, Any], ...]:
+    return (
+        {'tool': {'name': tool_name}},
+        {'any': {}},
+        {'auto': {}},
+    )
 
 
 class BedrockProvider:
@@ -80,8 +86,9 @@ class BedrockProvider:
             raise ProviderError('The Bedrock API key is not configured.')
 
         last: Exception | None = None
+        tool_name, _ = tool_of(schema)
 
-        for choice in TOOL_CHOICES:
+        for choice in tool_choices(tool_name):
             try:
                 return self._converse(key, prompt, schema, system, choice)
             except httpx.HTTPStatusError as error:
@@ -103,15 +110,23 @@ class BedrockProvider:
         system: str | None,
         tool_choice: dict[str, Any],
     ) -> ProviderAnswer:
+        tool_name, tool_description = tool_of(schema)
         body: dict[str, Any] = {
             'messages': [{'role': 'user', 'content': [{'text': prompt}]}],
             'inferenceConfig': {'maxTokens': self._settings.max_tokens, 'temperature': 0.2},
             'toolConfig': {
                 'tools': [{
                     'toolSpec': {
-                        'name': TOOL_NAME,
-                        'description': TOOL_DESCRIPTION,
-                        'inputSchema': {'json': schema},
+                        'name': tool_name,
+                        'description': tool_description,
+                        # The schema's own naming keys are not part of the input
+                        # shape, so they are stripped: Bedrock validates this
+                        # object and a stray `title` is a field the model would
+                        # be asked to fill in.
+                        'inputSchema': {'json': {
+                            key: value for key, value in schema.items()
+                            if key not in ('title', 'description')
+                        }},
                     },
                 }],
                 'toolChoice': tool_choice,

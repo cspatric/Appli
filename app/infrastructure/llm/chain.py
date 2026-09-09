@@ -37,22 +37,48 @@ class ChainAnswer:
 
 
 class ProviderChain:
-    """Ordered fallback across providers. Implements no port itself -- it is what
-    ``LlmContentSelector`` depends on."""
+    """Ordered fallback across providers.
+
+    Implements no port itself: it is what ``GraphContentSelector`` and the other
+    model-facing use cases depend on.
+    """
 
     def __init__(self, providers: Sequence[LlmProvider]) -> None:
         self._providers = list(providers)
 
-    def structure(self, prompt: str, schema: dict[str, Any], system: str | None = None) -> ChainAnswer:
+    @property
+    def is_available(self) -> bool:
+        """Whether any link could answer at all.
+
+        A chain of unconfigured providers is not a chain, and a page that offers
+        a feature nothing can serve is worse than a page that says the feature
+        is off.
+        """
+        return any(provider.is_available() for provider in self._providers)
+
+    def structure(
+        self,
+        prompt: str,
+        schema: dict[str, Any],
+        system: str | None = None,
+        avoid: str = '',
+    ) -> ChainAnswer:
         """Ask for the object in the schema's shape and report who delivered it.
 
         A model that answers but escapes the shape counts as a failure and the
         next one takes over: the following link's answer beats a resume built on
         half an object.
+
+        ``avoid`` names a provider to try last rather than first. It exists for
+        one caller -- the judge, which should not be the model whose work it is
+        scoring, because a model rates its own output higher. Last rather than
+        never: on a chain with one configured link, a judgement from the author
+        beats no judgement at all, and the answer says who gave it.
         """
         attempts: dict[str, str] = {}
+        ordered = sorted(self._providers, key=lambda provider: provider.name == avoid)
 
-        for provider in self._providers:
+        for provider in ordered:
             if not provider.is_available():
                 attempts[provider.name] = 'not configured'
 

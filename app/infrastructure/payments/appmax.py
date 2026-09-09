@@ -17,10 +17,13 @@ one field that callers pass around.
 priced at R$ 9,90 is ``990``, and the type is ``int`` so that a stray ``9.9``
 fails at the boundary instead of charging nine cents.
 
-Card payments are deliberately absent. ``POST /v1/payments/credit-card`` wants
-the card number, which would drag this server into PCI scope for a product that
-sells a PDF; Pix and Appmax's hosted payment link both collect the money without
-a card ever touching this process.
+**A card is charged from a token, never from a number.** The browser runs
+Appmax JS, which sends the pan and the CVV straight from the page to Appmax and
+hands back a single-use token; this process only ever sees that token. Appmax
+does document tokenising server-side, and it is the reason to be careful here:
+that path puts the raw card in this process and its own documentation allows it
+only inside PCI-DSS scope. So ``pay_with_card`` takes a token and there is no
+method that takes a number.
 """
 
 from __future__ import annotations
@@ -193,6 +196,53 @@ class AppmaxClient:
             emv=str(payment.get('pix_emv', '')),
             expires_at=str(payment.get('pix_expiration_date', '')),
         )
+
+    def pay_with_card(
+        self,
+        *,
+        order_id: int,
+        customer_id: int,
+        token: str,
+        holder_name: str,
+        holder_document: str,
+        installments: int = 1,
+        soft_descriptor: str = '',
+    ) -> dict[str, Any]:
+        """Charge a card that the browser already turned into a token.
+
+        ``token`` comes from Appmax JS, which tokenises in the page: the number
+        and the CVV go from the buyer's browser straight to Appmax and never
+        reach this server. That is what keeps a card form of our own out of the
+        heavy end of PCI scope -- tokenising here instead would put the raw pan
+        in this process, which the API documents as allowed only inside it.
+
+        Returns the payment object. Whether the money actually arrived is read
+        from the order afterwards rather than assumed from a 201: an authorised
+        payment is not a captured one, and the two have different statuses.
+        """
+        if not token.strip():
+            raise PaymentFailed('A card payment needs a token from Appmax JS.')
+
+        card: dict[str, Any] = {
+            'token': token.strip(),
+            'holder_name': holder_name.strip(),
+            'holder_document_number': holder_document.strip(),
+            'installments': max(1, installments),
+        }
+
+        if soft_descriptor:
+            # What shows on the statement. Trimmed because acquirers cut it
+            # anyway, and a truncated name a buyer does not recognise is a
+            # chargeback waiting to be filed.
+            card['soft_descriptor'] = soft_descriptor[:13]
+
+        payload = self._call(
+            'POST',
+            '/v1/payments/credit-card',
+            {'order_id': order_id, 'customer_id': customer_id, 'payment_data': {'credit_card': card}},
+        )
+
+        return dict(self._dig(payload, 'payment'))
 
     def create_payment_link(
         self,

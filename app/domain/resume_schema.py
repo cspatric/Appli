@@ -332,6 +332,12 @@ def resume_schema() -> dict[str, Any]:
             'experience',
             'rationale',
             'gaps',
+            # `strengths` for the same reason as `gaps`, and it is the reason
+            # the bug was invisible: an absent list and an empty one read
+            # identically on the page, so silence was drawn as good news.
+            # Required, an empty list is an answer — "nothing here answers this
+            # posting" — and a missing one is a failure the schema catches.
+            'strengths',
             'match_score',
             'match_summary',
         ],

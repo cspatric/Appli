@@ -386,6 +386,13 @@ class ResumeContent:
             'annotations': self.annotations,
             'match_score': self.match_score,
             'match_summary': self.match_summary,
+            # These two were missing, and the page above them was cheerful
+            # about it: an absent list and an empty one are the same thing to a
+            # reader, so "nothing the vacancy asks for is missing from your
+            # profile" was printed over a field that had simply been dropped on
+            # the way to the database.
+            'strengths': self.strengths,
+            'gaps': self.gaps,
             'coverage': self.coverage,
             'provider': self.provider,
             'findings': [finding.as_dict() for finding in self.findings],

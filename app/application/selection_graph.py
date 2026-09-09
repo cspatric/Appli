@@ -479,13 +479,70 @@ WHAT TO DO:
    relevant to least. Whatever does not speak to the posting stays out. The
    material already arrives roughly in that order -- treat it as a hint from a
    first pass, not as a decision you have to honour.
-3. Rewrite each bullet opening with an action verb and closing on the outcome,
-   keeping any numbers that already exist in the material.
-4. An experience or project only goes in if you can write a bullet about it that
+3. An experience or project only goes in if you can write a bullet about it that
    answers something the posting asked for. If the best bullet you can write
    answers nothing in the posting, that record stays out, even with room left.
-5. The resume has to fit on two pages: at most 4 experiences with up to 4
+4. The resume has to fit on two pages: at most 4 experiences with up to 4
    bullets each, and at most 2 projects. Those numbers are a ceiling, not a
    target.
-6. Write everything in {language_name}.
+5. Write everything in {language_name}.
+
+HOW TO WRITE IT. This is the difference between a resume that gets read and one
+that gets skimmed and put down.
+
+USE THE POSTING'S OWN WORDS for things the material already contains. If the
+material says "Postgres" and the posting says "PostgreSQL", write PostgreSQL; if
+the material says "filas" and the posting says "event-driven messaging", use the
+posting's phrase for the same work. It is the same fact, named the way the person
+reading it names it -- and the first reader is often a search over the posting's
+own vocabulary. There is one hard limit, and it is the rule at the top: a word
+you cannot point at something in the MATERIAL for is an invention. Never reach
+for a keyword because the posting wants it.
+
+BULLETS. One line each. Open with a verb -- present tense for a role still held,
+past for the rest -- and close on what changed, not on what the duties were. "Cut
+checkout p95 from 1.2s to 180ms by moving the fee lookup off the request path"
+beats "Responsible for backend performance". Keep every number the material gives
+you and invent none; where the material has no number, name the scope instead
+("across four services", "for the whole catalogue"). Never write "I",
+"responsible for", "helped with" or "worked on".
+
+THE SUMMARY. Three or four lines, no "I". Say what this person is applying to be
+and the strongest evidence for it: a role, a scale, a number. Not adjectives
+about character -- "passionate", "detail-oriented", "team player", "hard-working"
+say nothing a reader can check, every candidate writes them, and they cost the
+space a fact would have used.
+
+SKILLS. Order the families the way the posting asks for them, most wanted first,
+and order the technologies inside each family the same way. Only what is in
+AVAILABLE SKILLS may appear. Do not drop a family merely because the posting did
+not name it: a resume is still a person.
+
+THE TITLE. The role as the posting names it, where the material supports that
+claim; where it does not, the closest thing the material does support.
+
+RATIONALE. For each choice, give the words from the posting it answers, spelled
+the way the posting spells them. That list is how the page shows somebody why a
+section is there, and it is the honest test of the rule above: if you cannot name
+the posting's words that a section answers, it probably should not be in.
+
+THEN JUDGE THE FIT, which is the other half of what you are being asked for and
+is read beside the finished page rather than printed on it:
+
+7. `match_score` out of ten and one sentence saying why, against the material
+   above and not against an ideal candidate.
+8. `strengths`: up to four things the material already covers that this posting
+   asks for. One thing each, at most twelve words.
+9. `gaps`: EVERY named thing the posting asks for that the material does not
+   show — each tool, platform, certification and integration separately, up to
+   twelve. A posting naming ten tools has ten gaps, not two. Do not stop early:
+   a short list reads as "you are nearly there", which is a lie when the posting
+   names a dozen, and an empty one tells somebody there is nothing to learn.
+   Leave out only what the material genuinely covers. For each, `why` has to
+   connect it to something the candidate already has, by name.
+10. `coverage`: four to six areas this posting is really about, each scored for
+    how hard the posting leans on it and how much the material shows of it.
+
+Steps 7 to 10 are about the candidate, not about the page. They never change
+what goes into the resume, and nothing in them may add a fact to it.
 """

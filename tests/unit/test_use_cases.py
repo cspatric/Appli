@@ -320,3 +320,90 @@ class TestIdempotency:
 
         assert repository.find(resume_id).status is ResumeStatus.FAILED
         assert 'gave up' in repository.find(resume_id).error
+
+
+class TestTheJudgementSurvivesBeingStored:
+    """The half of a generation that is about the candidate, not the page.
+
+    This exists because it did not survive. `as_dict` — the one path to the
+    database — listed the score, the summary and the coverage areas and quietly
+    left out `strengths` and `gaps`. The model answered, the parser read it, and
+    the write dropped it.
+
+    What made that invisible for a day is the page above it: an absent list and
+    an empty one look the same to a reader, so "nothing the vacancy asks for is
+    missing from your profile" was printed over a field that had been thrown
+    away. Every résumé in the database said it.
+    """
+
+    def test_every_judged_field_reaches_the_dictionary_that_is_stored(self):
+        from app.domain.models import ResumeContent
+
+        content = ResumeContent.from_model_output({
+            'title': 'Engineer', 'summary': 'Sums up.',
+            'match_score': 4,
+            'match_summary': 'Half of it.',
+            'strengths': ['FastAPI'],
+            'gaps': [{'skill': 'Kafka', 'why': 'You already queue with Celery.'}],
+            'coverage': [
+                {'area': 'Backend', 'required': 9, 'covered': 8},
+                {'area': 'Infra', 'required': 7, 'covered': 3},
+                {'area': 'Data', 'required': 6, 'covered': 6},
+            ],
+        })
+
+        stored = content.as_dict()
+
+        assert stored['match_score'] == 4
+        assert stored['match_summary'] == 'Half of it.'
+        assert stored['strengths'] == ['FastAPI']
+        assert stored['gaps'] == [{'skill': 'Kafka', 'why': 'You already queue with Celery.'}]
+        assert len(stored['coverage']) == 3
+
+    def test_and_comes_back_out_of_it_unchanged(self):
+        # A round trip, because the page reads what was stored and not what the
+        # model said. The two were different for every résumé generated.
+        from app.domain.models import ResumeContent
+
+        content = ResumeContent.from_model_output({
+            'title': 't', 'summary': 's', 'match_score': 7, 'match_summary': 'why',
+            'strengths': ['One', 'Two'],
+            'gaps': [{'skill': 'Terraform', 'why': 'Because.'}],
+        })
+
+        again = ResumeContent.from_dict(content.as_dict())
+
+        assert again.strengths == ['One', 'Two']
+        assert again.gaps == [{'skill': 'Terraform', 'why': 'Because.'}]
+        assert again.match_score == 7
+
+    def test_the_schema_will_not_accept_silence_about_either_list(self):
+        """An empty list is an answer; a missing one is a model that skipped it.
+
+        Required is what makes the difference legible. Without it, the honest
+        "nothing is missing" and the failure that produced this bug are the same
+        response.
+        """
+        from app.domain.resume_schema import resume_schema
+
+        required = set(resume_schema()['required'])
+
+        assert {'gaps', 'strengths', 'match_score', 'match_summary'} <= required
+
+    def test_the_prompt_asks_for_them_and_not_only_the_schema(self):
+        """A small model skims a field description and follows the prompt.
+
+        The lesson is already written into `read_posting.py`, where leaving the
+        instruction only in the schema brought every gap back as "the posting
+        requires X and the profile does not have it". Here the prompt described
+        the résumé and nothing else, so the judgement rode entirely on field
+        descriptions.
+        """
+        import inspect
+
+        from app.application import selection_graph
+
+        source = inspect.getsource(selection_graph)
+
+        for asked in ('match_score', 'strengths', '`gaps`', 'coverage'):
+            assert asked in source, f'the prompt never mentions {asked}'

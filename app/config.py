@@ -38,6 +38,10 @@ KNOWN_ISSUERS = {
 #: Section headings, so the PDF comes out in the requested language.
 SECTION_LABELS = {
     'pt': {
+        # Two labels the newer layouts need: one puts the summary under a
+        # heading of its own, and one gives the contact column a title.
+        'summary': 'Perfil profissional',
+        'contact': 'Contato',
         'skills': 'Competências técnicas',
         'experience': 'Experiência',
         'projects': 'Projetos',
@@ -47,6 +51,8 @@ SECTION_LABELS = {
         'view': 'Ver projeto',
     },
     'en': {
+        'summary': 'Professional profile',
+        'contact': 'Contact',
         'skills': 'Technical Skills',
         'experience': 'Experience',
         'projects': 'Projects',
@@ -56,6 +62,8 @@ SECTION_LABELS = {
         'view': 'View project',
     },
     'es': {
+        'summary': 'Perfil profesional',
+        'contact': 'Contacto',
         'skills': 'Competencias técnicas',
         'experience': 'Experiencia',
         'projects': 'Proyectos',
@@ -104,7 +112,9 @@ class Settings:
     """Everything the application reads from its environment."""
 
     #: Where the real resume material lives.
-    profile: Path = field(default_factory=lambda: Path(_text('PROFILE', str(ROOT / 'profile.yaml'))))
+    profile: Path = field(
+        default_factory=lambda: Path(_text('PROFILE', str(ROOT / 'resources' / 'profile.yaml')))
+    )
 
     #: Postgres. Everything the application stores is in one database: the
     #: profile, the generated resumes, the credit ledger, purchases and
@@ -206,6 +216,36 @@ class Settings:
     #: Per-IP hourly ceiling: a generation spends real money.
     hourly_limit: int = field(default_factory=lambda: _integer('RESUME_HOURLY_LIMIT', 20))
 
+    #: How much this server writes down, and in what shape.
+    #:
+    #: JSON by default because the logs are read by a machine before they are
+    #: read by a person: Loki indexes them and Grafana queries them, and a
+    #: sentence cannot be queried. `LOG_FORMAT=text` gives the human line back
+    #: for a terminal, which is the only place it is the better one.
+    log_level: str = field(default_factory=lambda: _text('LOG_LEVEL', 'INFO'))
+    log_format: str = field(default_factory=lambda: _text('LOG_FORMAT', 'json'))
+
+    #: A second copy of the logs, on disk, for a shipper to tail.
+    #:
+    #: Empty in a container, where stdout is already collected. Set on a laptop,
+    #: where `flask run` writes to a terminal nothing is reading -- pointing it
+    #: at `deploy/observability/logs/dev.log` is what puts the development
+    #: server's own logs into the same Grafana as everything else.
+    log_file: str = field(default_factory=lambda: _text('LOG_FILE'))
+
+    #: Where the rate limiter keeps its counts.
+    #:
+    #: Defaults to the Celery result backend, which is a Redis this deployment
+    #: already runs -- one fewer thing to configure, and the counts land in the
+    #: same place the workers already talk to. Set it empty to count in process
+    #: memory instead, which multiplies every ceiling by the number of workers
+    #: and is only honest on a laptop.
+    rate_limit_url: str = field(
+        default_factory=lambda: _text(
+            'RATE_LIMIT_URL', _text('RESULT_BACKEND', 'redis://localhost:6379/0')
+        )
+    )
+
     #: Past this, a record still marked ``running`` is orphaned: whatever was
     #: generating it died with its process and nobody will write the outcome.
     running_timeout: int = field(default_factory=lambda: _integer('RESUME_RUNNING_TIMEOUT', 660))
@@ -288,6 +328,53 @@ class Settings:
     #: request rate and guessing at it.
     metrics_enabled: bool = field(default_factory=lambda: _flag('METRICS_ENABLED', True))
 
+    #: Whether the application brings the schema up to date when it starts.
+    #:
+    #: On by default, and that default is for the laptop and the compose stack:
+    #: the alternative is an application that answers 500 to everything until
+    #: somebody remembers a command. It is safe with several workers because the
+    #: upgrade takes an advisory lock -- see `persistence/migrate.py`.
+    #:
+    #: Turn it off where migrating is its own deploy stage. The application then
+    #: refuses to start against a database that is behind, which is a better
+    #: failure than one query at a time.
+    migrate_on_boot: bool = field(default_factory=lambda: _flag('MIGRATE_ON_BOOT', True))
+
+    # --- Opening the link ---
+    #
+    # All optional. Without a browser the page hides the field and asks for the
+    # pasted text, which is what it did before any of this existed.
+
+    #: Whether this instance will open a URL a user submitted at all.
+    #:
+    #: On by default *only if* Playwright is importable, which is the honest
+    #: default: the dependency is optional, and a flag defaulted to on would
+    #: make every deployment without it fail on the first link instead of
+    #: telling somebody up front. Set it to `false` to refuse on principle even
+    #: where the browser exists -- see `infrastructure/scraping/addresses.py`
+    #: for why an instance might want to.
+    scrape_enabled: bool = field(default_factory=lambda: _flag('SCRAPE_ENABLED', True))
+
+    #: How long one page gets, in milliseconds. This blocks a request worker for
+    #: its duration, so it is short: a job board that has not rendered its
+    #: advert in twenty seconds is one to paste from.
+    scrape_timeout_ms: int = field(default_factory=lambda: _integer('SCRAPE_TIMEOUT_MS', 20000))
+
+    #: How much of a page is kept. The classifier reads less than this again;
+    #: the cap is here so a hostile page cannot hand back a hundred megabytes.
+    scrape_max_characters: int = field(
+        default_factory=lambda: _integer('SCRAPE_MAX_CHARACTERS', 20000)
+    )
+
+    #: A Playwright channel (`chrome`, `msedge`) instead of its bundled build.
+    #: Useful where the image already has a browser and downloading a second one
+    #: is 400 MB of nothing.
+    scrape_browser_channel: str = field(default_factory=lambda: _text('SCRAPE_BROWSER_CHANNEL'))
+
+    #: An explicit browser binary, for the same reason, when it is not a channel
+    #: Playwright knows by name.
+    scrape_browser_path: str = field(default_factory=lambda: _text('SCRAPE_BROWSER_PATH'))
+
     # --- Retrieval ---
     #
     # Nothing here is required. Without a Pinecone key the whole profile goes
@@ -314,6 +401,30 @@ class Settings:
 
     #: Set behind HTTPS. A session cookie without it travels in clear text.
     cookie_secure: bool = field(default_factory=lambda: _flag('COOKIE_SECURE', False))
+
+    # --- The account this instance starts with ---
+    #
+    # Signing in is no longer optional: a password account needs nothing
+    # configured, so every route that owns data is closed. Which leaves a
+    # chicken and egg on a fresh database -- closed to everybody, with no way to
+    # register that is not itself behind the door. This is the way in.
+    #
+    # The id is fixed to ``local``, which is the owner key everything written
+    # before accounts existed is already filed under. So the seeded account
+    # inherits that data instead of a migration re-keying it.
+
+    default_account_email: str = field(
+        default_factory=lambda: _text('DEFAULT_ACCOUNT_EMAIL', 'voce@localhost')
+    )
+
+    default_account_name: str = field(default_factory=lambda: _text('DEFAULT_ACCOUNT_NAME'))
+
+    #: Empty means no account is seeded at all. That is the right default for a
+    #: deployment -- a known password on a public host is a door, not a
+    #: convenience -- and ``.env.example`` says so.
+    default_account_password: str = field(
+        default_factory=lambda: _text('DEFAULT_ACCOUNT_PASSWORD')
+    )
 
     #: How long an unfinished sign-in stays usable. Long enough to sign in on a
     #: slow connection, short enough that an abandoned attempt is not still live
@@ -374,6 +485,66 @@ class Settings:
         )
     )
 
+    #: A bearer token Prometheus has to present to scrape ``/metrics``.
+    #:
+    #: Empty means the endpoint is only served to a loopback client, which is
+    #: the right default for a laptop and a compose stack where the scraper
+    #: shares the network namespace. It was open to the whole internet before:
+    #: no personal data in it, but request counts, error rates, model spend and
+    #: the process's own internals are an operational map of the deployment, and
+    #: a burst of 404s on it is the cheapest reconnaissance there is.
+    metrics_token: str = field(default_factory=lambda: _text('METRICS_TOKEN'))
+
+    # --- Email (Resend) -------------------------------------------------------
+    #
+    # One provider, one endpoint, no SDK: Resend's send is a single POST and
+    # `httpx` is already a dependency, so an adapter here is smaller than the
+    # package that would wrap it. See `infrastructure/email/resend.py`.
+    #
+    # Off until there is a key, and off means the reset flow tells the truth
+    # instead of pretending: the endpoint answers that email is not configured
+    # rather than accepting an address it can never write to.
+
+    resend_api_key: str = field(default_factory=lambda: _text('RESEND_API_KEY'))
+
+    #: The From: header. Resend refuses a domain it has not verified, so this
+    #: has to be an address on a domain added to the account -- `onboarding@
+    #: resend.dev` works for testing and only delivers to the account's own
+    #: address.
+    mail_from: str = field(
+        default_factory=lambda: _text('MAIL_FROM', 'ProfPlan <onboarding@resend.dev>')
+    )
+
+    #: Where a person should reply, when that is not the sending address.
+    mail_reply_to: str = field(default_factory=lambda: _text('MAIL_REPLY_TO'))
+
+    #: A person waiting on a form, not a model thinking.
+    mail_timeout: int = field(default_factory=lambda: _integer('MAIL_TIMEOUT', 15))
+
+    #: How long a reset link stays usable. Long enough to walk to another device
+    #: and find the message, short enough that a mailbox somebody else reads
+    #: later is not a way in.
+    password_reset_ttl: int = field(default_factory=lambda: _integer('PASSWORD_RESET_TTL', 3600))
+
+    #: The origin links in email point at. Separate from `OIDC_REDIRECT_BASE`
+    #: only because it can differ -- a callback URL Google compares character
+    #: for character is not always the address a person types -- and it falls
+    #: back to it so that a deployment that configured one has both.
+    public_url: str = field(
+        default_factory=lambda: (
+            _text('PUBLIC_URL') or _text('OIDC_REDIRECT_BASE', 'http://localhost:5000')
+        ).rstrip('/')
+    )
+
+    @property
+    def email_enabled(self) -> bool:
+        """Whether this deployment can send anything at all.
+
+        A key and a From:. Without both, every path that would send says so up
+        front rather than reporting success into a void.
+        """
+        return bool(self.resend_api_key and self.mail_from)
+
 
     def oidc_clients(self) -> dict[str, dict[str, str]]:
         """Raw credentials per provider, straight from the environment.
@@ -413,8 +584,27 @@ class Settings:
 
     @property
     def appmax_installable(self) -> bool:
-        """Enough to run the installation flow and answer its health check."""
+        """Enough to run the installation flow: the app's own credentials."""
         return bool(self.appmax_app_id and self.appmax_app_client_id and self.appmax_app_client_secret)
+
+    @property
+    def appmax_configured(self) -> bool:
+        """Is this deployment selling through Appmax at all?
+
+        Deliberately looser than ``appmax_installable``, and the reason is an
+        ordering problem: the two URLs Appmax calls have to answer *before* the
+        app exists in its panel, because pasting them into the form is how the
+        app gets created -- and the credentials only arrive after that. Gated on
+        the app credentials, the validation URL was a 404 at exactly the moment
+        somebody needed it to be a 200, and the installation aborts with a 500
+        that says nothing about a path.
+
+        ``APPMAX_EXTERNAL_KEY`` is enough, and it is a name this deployment
+        chooses for itself rather than something the panel hands out. So the
+        endpoints can be up before there is anything to install, and a
+        deployment that sells nothing still publishes neither.
+        """
+        return bool(self.appmax_installable or self.appmax_external_key or self.payments_enabled)
 
     @property
     def payments_enabled(self) -> bool:

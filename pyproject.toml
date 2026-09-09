@@ -1,5 +1,5 @@
 [project]
-name = "resume-builder"
+name = "appli"
 version = "1.0.0"
 description = "Reads a job posting and builds a resume for it"
 requires-python = ">=3.12"
@@ -16,8 +16,19 @@ dependencies = [
     # because the application opens one for the process rather than a
     # connection per query.
     "psycopg[binary,pool]==3.3.5",
+    # Schema migrations. Not optional: the application brings the database up to
+    # date when it starts, so a deployment without this has no schema at all.
+    # It pulls SQLAlchemy, which is used for nothing else -- there are no ORM
+    # models here and every revision is hand-written SQL.
+    "alembic>=1.14",
     "prometheus-client==0.26.0",
     "opentelemetry-api>=1.44",
+    # Not optional, whatever the `rag` extra used to suggest. The selector the
+    # application wires is the graph, `selection_graph` imports langgraph at
+    # module level, and the composition root imports the selector -- so without
+    # this the process does not start at all. It was listed as optional for as
+    # long as everything that ran the code happened to have it installed.
+    "langgraph==1.2.11",
 ]
 
 [project.optional-dependencies]
@@ -26,12 +37,16 @@ mcp = ["mcp==2.2.0"]
 # The distributed queue. Without it the application falls back to threads, which
 # is the right default on a laptop and the wrong one behind a deploy.
 queue = ["celery[redis]>=5.4", "flower>=2.0"]
-# Retrieval. Both degrade rather than fail: with no PINECONE_API_KEY the
-# selection falls back to sending the whole profile, which is what it did
-# before any of this existed.
+# Opening the link to a posting. Optional, and the reason it has to be: this
+# pulls a browser, and the browser binary is another 400 MB that
+# `playwright install chromium` fetches separately. Without it the generate page
+# asks for the pasted text, which is what it did before.
+scrape = ["playwright>=1.55"]
+# Retrieval. This one does degrade rather than fail: with no PINECONE_API_KEY
+# the selection sends the whole profile, which is what it did before any of
+# this existed.
 rag = [
     "pinecone==10.0.0",
-    "langgraph==1.2.11",
 ]
 # Traces and metrics. `prometheus-client` is not optional in practice -- the
 # app factory imports it to publish /metrics -- while the OpenTelemetry
@@ -54,6 +69,7 @@ dev = [
     "celery[redis]>=5.4",
     "pinecone==10.0.0",
     "langgraph==1.2.11",
+    "playwright>=1.55",
     "opentelemetry-sdk>=1.44",
     "opentelemetry-exporter-otlp-proto-http>=1.44",
     "opentelemetry-instrumentation-flask>=0.65b0",
@@ -69,7 +85,7 @@ build-backend = "setuptools.build_meta"
 # Spelled out rather than auto-discovered: this is an application, not a
 # library, and the flat layout would otherwise sweep `tests` and `evaluation`
 # into the distribution.
-packages = ["app", "evaluation"]
+packages = ["app", "entrypoints", "evaluation"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

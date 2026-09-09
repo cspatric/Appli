@@ -112,3 +112,77 @@ class PaymentUnavailable(PaymentFailed):
     """
 
     transient = True
+
+
+class MailNotSent(ResumeError):
+    """The provider refused a message this deployment needed to send.
+
+    Separate from "email is not configured here" — that one is answered before
+    anything is attempted, and the operator's fix is a key. This is a message
+    that was attempted and rejected: an unverified sending domain, a suspended
+    account, a rate limit.
+
+    It is reported rather than swallowed, and that is a deliberate trade. Saying
+    so tells an attacker "this address has an account here *and* our mail
+    provider is broken", which the silent 202 would not. The information is
+    worthless to them: a broken provider means nobody can reset anything, so it
+    buys no way in. It is worth a great deal to the person in front of the form,
+    who would otherwise be told the link is on its way and watch an inbox that
+    will never receive one.
+    """
+
+    transient = True
+
+
+class FetchingUnavailable(ResumeError):
+    """This deployment cannot open a link: no browser is installed.
+
+    Never retryable, and named separately from a failed fetch for one reason:
+    the page has to be able to tell the difference between "that address did not
+    work" and "this server does not do that at all", because only the second one
+    means "paste the text instead" is the permanent answer rather than a retry.
+    """
+
+
+class AddressNotAllowed(ResumeError):
+    """The URL is not one this server is willing to open.
+
+    A refusal on principle rather than a failure, and the principle is
+    server-side request forgery: a server that fetches whatever address a
+    stranger types is a server that can be aimed at its own database, at the
+    cloud metadata endpoint, or at anything else reachable only from inside.
+    So the rule is an allowlist of two schemes and a denylist of every address
+    that is not on the public internet -- checked after DNS resolution, and
+    again on every redirect, because a public hostname that resolves to
+    127.0.0.1 is the whole trick.
+    """
+
+
+class PageUnreachable(ResumeError):
+    """The browser opened the link and came back with nothing usable.
+
+    Retryable: the usual causes are a slow page, a timeout, or a site refusing a
+    request it would have served a moment later.
+    """
+
+    transient = True
+
+
+class NotAJobPosting(ResumeError):
+    """The text handed in is not a job posting, so there is nothing to tailor to.
+
+    A ``ResumeError`` rather than a validation error, and that placement is the
+    whole behaviour: the generation is already queued and already charged by the
+    time the classifier runs, so this travels the failure path -- the record is
+    marked failed with this message and ``on_failure`` gives the credit back.
+
+    ``reason`` is the classifier's own sentence about what the text actually is.
+    A refusal with no reason is a customer told "no" with nothing to act on.
+    """
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(
+            f'This does not look like a job posting, so there is nothing to tailor a '
+            f'resume to. {reason}'.strip()
+        )

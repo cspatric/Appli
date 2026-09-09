@@ -19,15 +19,19 @@ write cannot corrupt a record by accident.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from .models import (
+    Created,
     CreditEntry,
     CreditReason,
     EmbeddingResult,
+    FetchedPage,
     FidelityFinding,
     Identity,
+    JobInsight,
     LoginAttempt,
     ModelUsage,
     ProfileMaterial,
@@ -36,6 +40,9 @@ from .models import (
     ResumeContent,
     ResumeStatus,
 )
+from .photos import Photo
+from .referrals import ReferralSummary
+from .resume_templates import ResumeTemplate
 from .retrieval import Chunk, Match
 
 
@@ -113,15 +120,79 @@ class LoginAttemptStore(Protocol):
         """Return the attempt and delete it, atomically. ``None`` if unknown."""
 
 
+@dataclass(frozen=True, slots=True)
+class RateLimitVerdict:
+    """The answer to "may this caller do this again yet".
+
+    ``retry_after`` is seconds, and it is the reason this is a record rather
+    than a boolean: a 429 with no ``Retry-After`` tells a client to guess, and a
+    client that guesses retries immediately. ``remaining`` is published on every
+    answer, not only the refusals, so a well-behaved caller can slow down before
+    it is stopped rather than after.
+    """
+
+    allowed: bool
+    limit: int
+    remaining: int
+    retry_after: int
+
+
+@runtime_checkable
+class RateLimiter(Protocol):
+    """How many times one caller may do one thing in a window of time.
+
+    A port rather than one class because the honest implementation depends on
+    the deployment. One process on a laptop can count in memory; two gunicorn
+    workers behind Caddy cannot -- a ceiling counted separately in each is twice
+    the ceiling, and a restart is an amnesty. The Redis adapter is the same rule
+    with the count kept somewhere both workers can see it.
+
+    ``hit`` records the attempt *and* answers whether it was inside the ceiling,
+    in one call. A read followed by a write is two callers racing through the
+    same last slot.
+    """
+
+    def hit(self, key: str, limit: int, window_seconds: int) -> RateLimitVerdict:
+        """Count one attempt against ``key`` and say whether it is allowed."""
+
+
 @runtime_checkable
 class ProfileReader(Protocol):
     """The real material -- what exists and cannot be invented."""
+
+    def for_owner(self, owner: str | None) -> ProfileReader:
+        """The same reader, bound to one account.
+
+        Every other method on this protocol answers for whoever the reader is
+        bound to. That is not a convenience: these records are somebody's name,
+        jobs and plan, and a reader that is not bound to an account is a reader
+        that will eventually be asked a question with no owner in it.
+
+        ``None`` means the single account of a deployment with no sign-in — one
+        account, not "everybody".
+        """
 
     def header(self, language: str) -> dict[str, str]: ...
 
     def skills(self) -> dict[str, str]: ...
 
-    def spoken_languages(self, language: str) -> list[str]: ...
+    def roadmap(self) -> list[dict[str, Any]]:
+        """What is being learned, in order, and whether it has been.
+
+        Not part of ``material``: a step on this list may be a skill nobody has
+        yet, and a resume may only claim what the profile can back.
+        """
+
+    def spoken_languages(self, language: str) -> list[str]:
+        """The lines a resume prints: "Inglês — B2", in one language."""
+
+    def languages(self) -> list[dict[str, Any]]:
+        """``{name, level}`` per spoken language, names as translation maps.
+
+        The structured read, for the page that edits them. A CEFR level is the
+        same string in every language, so it lives beside the translated name
+        rather than inside it.
+        """
 
     def material(self, language: str) -> ProfileMaterial: ...
 
@@ -148,6 +219,7 @@ EDITABLE_SECTIONS = (
     'courses',
     'certificates',
     'projects',
+    'roadmap',
 )
 
 
@@ -160,11 +232,22 @@ class ProfileWriter(Protocol):
     cannot write cannot corrupt the one file this application trusts.
     """
 
+    def for_owner(self, owner: str | None) -> ProfileWriter:
+        """The same writer, bound to one account. See ``ProfileReader``."""
+
     def replace_section(self, section: str, content: Any, language: str = 'en') -> None:
         """Overwrite one section, atomically.
 
         ``language`` says which translation the incoming text is in, so an edit
         made in one language does not erase the others.
+        """
+
+    def forget(self, owner: str) -> int:
+        """Delete one account's profile entirely, answering how many rows went.
+
+        Takes the owner rather than using the binding: an unbound writer holds
+        ``None``, which is a real account in a deployment with no sign-in, and a
+        deletion that fell back to it would empty the wrong profile.
         """
 
 
@@ -193,14 +276,27 @@ class ContentSelector(Protocol):
 class FidelityChecker(Protocol):
     """Checks a chosen resume against the profile that must support it."""
 
-    def check(self, content: ResumeContent) -> list[FidelityFinding]: ...
+    def check(self, content: ResumeContent, owner: str | None = None) -> list[FidelityFinding]:
+        """What the resume claims that this account's profile does not support."""
 
 
 @runtime_checkable
 class DocumentRenderer(Protocol):
     """Turns chosen content into a LaTeX source document."""
 
-    def render(self, content: ResumeContent, language: str) -> str: ...
+    def render(
+        self,
+        content: ResumeContent,
+        language: str,
+        template: str | None = None,
+        owner: str | None = None,
+    ) -> str:
+        """The content in one of the layouts, with that account's own header.
+
+        ``owner`` is not decoration: the name, the address and the spoken
+        languages come from the profile, and a renderer that read an unbound one
+        would print somebody else's contact details on this resume.
+        """
 
 
 @runtime_checkable
@@ -216,6 +312,37 @@ class DocumentCompiler(Protocol):
 
 
 @runtime_checkable
+class PhotoStore(Protocol):
+    """The profile photograph, one per account.
+
+    Bytes rather than a URL, and the reasoning is in the migration: a link to a
+    provider's avatar host would put that host in the content security policy,
+    tell it who is looking at what, and expire.
+    """
+
+    def get(self, owner: str | None) -> Photo | None: ...
+
+    def put(self, owner: str | None, photo: Photo, *, keep_chosen: bool = False) -> bool:
+        """Store it. ``keep_chosen`` leaves a picture somebody uploaded alone."""
+
+    def forget(self, owner: str | None) -> int: ...
+
+
+@runtime_checkable
+class PageImager(Protocol):
+    """Turns page one of a PDF into a picture of itself.
+
+    A separate port from the compiler because it is a separate dependency with a
+    separate failure mode: a machine can have TeX and no Poppler, and the page
+    that shows a preview has to be able to say which of the two is missing.
+    """
+
+    def is_available(self) -> bool: ...
+
+    def to_svg(self, pdf: Path, destination: Path) -> Path: ...
+
+
+@runtime_checkable
 class ResumeWriter(Protocol):
     """Creating and updating resume records."""
 
@@ -227,22 +354,48 @@ class ResumeWriter(Protocol):
         job_posting: str,
         notes: str | None,
         owner: str | None = None,
-    ) -> int: ...
+        template: str | None = None,
+        insight_id: int | None = None,
+    ) -> Created:
+        """Record the request and return it under both of its names."""
 
     def update(self, resume_id: int, **fields: Any) -> None: ...
 
     def mark(self, resume_id: int, status: ResumeStatus, *, error: str | None = None) -> None: ...
+
+    def forget(self, owner: str) -> int:
+        """Delete every resume an account owns, returning how many there were.
+
+        For closing an account. Scoped by owner and never global: a deletion
+        that can be asked for by a person has to be one it cannot reach anybody
+        else's rows with.
+        """
 
 
 @runtime_checkable
 class ResumeReader(Protocol):
     """Reading resume records."""
 
+    def find_public(self, public_id: str, *, owner: str | None = None) -> Resume | None:
+        """One resume by the id a client knows it as.
+
+        The identifier that crosses the boundary. A malformed one is nothing
+        rather than an error: a typo in a URL is a 404, not a 500.
+        """
+
     def find(self, resume_id: int, *, owner: str | None = None) -> Resume | None:
         """One resume. With an ``owner``, only if it belongs to them."""
 
     def latest(self, how_many: int = 20, *, owner: str | None = None) -> list[Resume]:
         """The most recent resumes, scoped to an owner when one is given."""
+
+    def for_insight(self, insight_id: int, *, owner: str | None = None) -> Resume | None:
+        """A resume already generated from this reading, ignoring failed ones.
+
+        What makes "generate" refuse a second time. Failed rows do not count:
+        that is the case where asking again is right, and the credit has already
+        gone back.
+        """
 
 
 @runtime_checkable
@@ -274,6 +427,76 @@ class CreditLedger(Protocol):
 
     def has_been_welcomed(self, owner: str) -> bool:
         """Whether the sign-up credits were already given to this account."""
+
+    def forget(self, owner: str) -> int:
+        """Delete an account's movements, returning how many there were.
+
+        The balance goes with them, which is the point: a closed account has no
+        balance. Anything already paid for is gone too, and the person asking
+        for this is told so before they are asked to confirm.
+        """
+
+
+@runtime_checkable
+class ResumeModelReader(Protocol):
+    """The catalogue of layouts a resume can be printed in.
+
+    Narrow on purpose: the renderer only ever needs to turn a code into a file,
+    and the page only ever needs the list. Nothing here writes — a layout is
+    added by a migration or by an operator, not by the application.
+    """
+
+    def all(self) -> list[ResumeTemplate]:
+        """Every layout on offer, in the order to draw them."""
+
+    def find(self, code: str | None) -> ResumeTemplate | None:
+        """One layout, or ``None`` when the code names nothing offered."""
+
+    def file_for(self, code: str | None) -> str:
+        """The template file to render with, falling back to the default."""
+
+
+@runtime_checkable
+class TranslationStore(Protocol):
+    """Where a resume's other languages are kept.
+
+    One entry per resume per language, holding the translated content and the
+    LaTeX rendered from it. Written after the resume is finished, so a
+    translation that fails is a language that is missing rather than a
+    generation that broke.
+    """
+
+    def save(self, resume_id: int, language: str, content: ResumeContent, latex: str,
+             provider: str = '') -> None:
+        """Write one translation, replacing whatever that language had."""
+
+    def find(self, resume_id: int, language: str) -> tuple[ResumeContent, str] | None:
+        """The content and the LaTeX for one language, or ``None``."""
+
+    def languages(self, resume_id: int) -> list[str]:
+        """Which languages this resume has been translated into."""
+
+
+@runtime_checkable
+class InsightStore(Protocol):
+    """Where a posting's reading is kept.
+
+    One row per reading, never updated: a second look at the same posting is a
+    second row, because the two answers can differ and what matters later is
+    what the person was actually shown.
+    """
+
+    def record(self, insight: JobInsight) -> JobInsight:
+        """Write one reading and return it with the id the database assigned."""
+
+    def find_public(self, public_id: str, *, owner: str | None = None) -> JobInsight | None:
+        """One reading by the id a client knows it as. Nothing for a malformed one."""
+
+    def find(self, insight_id: int, *, owner: str | None = None) -> JobInsight | None:
+        """One reading. With an ``owner``, only if it belongs to them."""
+
+    def forget(self, owner: str) -> int:
+        """Delete an account's readings, returning how many there were."""
 
 
 @runtime_checkable
@@ -346,3 +569,121 @@ class UsageLedger(Protocol):
                owner: str | None = None) -> None:
         """Write one call. Must not raise into the caller."""
 
+    def disown(self, owner: str) -> int:
+        """Cut an account loose from its calls, returning how many were touched.
+
+        Closing an account deletes what belongs to the person and keeps what
+        belongs to the books. These rows are both: they are what a vendor
+        charged us, and they name who caused it. Clearing the owner and keeping
+        the tokens is the split that satisfies the deletion without making last
+        month's costs disagree with themselves.
+        """
+
+
+
+@runtime_checkable
+class PageFetcher(Protocol):
+    """Opens a URL and reports the text a reader would see.
+
+    A browser rather than an HTTP client, and that is the whole reason this port
+    exists. Job boards render the advert with JavaScript: fetching the document
+    for a Greenhouse or Gupy posting returns an empty shell, and the requirements
+    only exist after a script has run. Anything that satisfies this protocol has
+    to execute the page, which is why the one implementation drives Chromium.
+
+    It reports what loaded and makes no judgement about it. Deciding whether the
+    text is a job posting is a separate step with a separate failure -- see
+    ``ImportPosting`` -- because a fetcher cannot tell a real advert from a login
+    wall, and one that guessed would be guessing in the place where a wrong
+    answer is most expensive.
+    """
+
+    def is_available(self) -> bool:
+        """Whether this deployment can open a link at all.
+
+        Asked before the page offers the field, because a browser is a heavy
+        optional dependency and an instance without one should say so rather
+        than fail on the first attempt.
+        """
+
+    def fetch(self, url: str) -> FetchedPage:
+        """Open the URL and come back with its text.
+
+        Must raise ``AddressNotAllowed`` for anything it is not willing to open,
+        ``PageUnreachable`` when the page did not come back, and
+        ``FetchingUnavailable`` when there is no browser to do it with.
+        """
+
+
+@runtime_checkable
+class ReferralStore(Protocol):
+    """Codes, attributions and who is owed for them.
+
+    It says who should be paid and never pays: the ledger is the only thing that
+    moves a balance, and keeping that in one place is what makes "where did
+    these credits come from" answerable from the ledger alone.
+    """
+
+    def code_for(self, owner: str) -> str:
+        """This account's code, minted on first use."""
+
+    def owner_of(self, code: str) -> str | None: ...
+
+    def attribute(self, *, referred_id: str, code: str) -> str | None:
+        """Record who invited this account, once. ``None`` when nobody did.
+
+        Every failure is a normal outcome -- an unknown code, somebody's own
+        code, an account already attributed -- and none of them may stop a
+        registration that is otherwise fine.
+        """
+
+    def claim_reward(self, referred_id: str) -> str | None:
+        """Take this account's unpaid referral. ``None`` if there is none left.
+
+        Must be idempotent: the payment poll and the webhook both reach it for
+        the same purchase.
+        """
+
+    def summary(self, owner: str) -> ReferralSummary: ...
+
+
+class Mailer(Protocol):
+    """Sending one message. The only way anything leaves this server by email.
+
+    Deliberately this small. A template engine, a queue and a bounce webhook are
+    all things an email product needs; what this application needs is to put a
+    link in front of somebody who has forgotten their password, and a port that
+    promised more would have to be honoured by every adapter and every stub.
+
+    ``send`` answers rather than raises, because the two callers want opposite
+    things from a failure: a reset that did not go must be reported to the person
+    waiting, and a welcome that did not go must not fail a sign-up that worked.
+    """
+
+    def is_available(self) -> bool:
+        """Whether this deployment can send at all. False is a normal state."""
+
+    def send(self, *, to: str, subject: str, html: str, text: str) -> bool:
+        """True when the provider accepted the message."""
+
+
+class PasswordResetStore(Protocol):
+    """One-shot tokens for setting a password without knowing the old one.
+
+    Only the hash of a token is stored, for the same reason a password is
+    hashed: the rows are a list of live ways into other people's accounts, and a
+    database copy should not be one.
+    """
+
+    def open(self, *, user_id: str, token_hash: str, ttl_seconds: int) -> None:
+        """Record a request. Any earlier unused one for the account is spent."""
+
+    def claim(self, token_hash: str) -> str | None:
+        """Spend a token and answer whose account it was, or ``None``.
+
+        One statement, so two requests arriving with the same token cannot both
+        be told yes.
+        """
+
+    def forget(self, user_id: str) -> int:
+        """Drop every token for an account. Part of closing one."""

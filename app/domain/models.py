@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+from .resume_templates import DEFAULT_TEMPLATE
+
 
 class ResumeStatus(str, Enum):  # noqa: UP042 - str-valued on purpose, see below
     """Where a generation stands.
@@ -56,6 +58,9 @@ class Identity:
     email: str
     email_verified: bool
     name: str
+    #: The provider's avatar, as a URL. Empty when it did not send one. It is
+    #: fetched once and stored as bytes -- see `migrations/0005_profile_photo`.
+    picture: str = ''
 
     @property
     def owner_key(self) -> str:
@@ -69,6 +74,52 @@ class Identity:
             'email': self.email,
             'name': self.name,
             'issuer': self.issuer,
+        }
+
+
+@dataclass(frozen=True)
+class User:
+    """An account: the thing every owned row in this database points at.
+
+    ``id`` is the owner key. It is a uuid and not the email, because an address
+    changes hands and this value is written into resumes, credit entries,
+    purchases and profile rows -- re-keying those is not a migration anybody
+    wants to run because somebody switched jobs.
+
+    ``has_password`` rather than the hash: nothing above the repository has any
+    business holding a hash, and the only question the rest of the application
+    asks is whether this account can be signed into with a password at all.
+
+    ``onboarded_at`` and ``skipped_at`` are two facts, not one flag. Somebody who
+    finished the questions and somebody who skipped them are in different places,
+    and a product that offers to pick the thread up later needs to know which.
+    """
+
+    id: str
+    email: str
+    name: str
+    has_password: bool
+    password_version: int = 1
+    created_at: str = ''
+    onboarded_at: str = ''
+    skipped_at: str = ''
+
+    @property
+    def owner_key(self) -> str:
+        return self.id
+
+    @property
+    def needs_onboarding(self) -> bool:
+        """Never asked, and never declined to answer."""
+        return not self.onboarded_at and not self.skipped_at
+
+    def as_session(self) -> dict[str, str]:
+        """What the client is told about the person it has signed in."""
+        return {
+            'owner': self.id,
+            'email': self.email,
+            'name': self.name,
+            'issuer': 'resume-builder',
         }
 
 
@@ -101,6 +152,8 @@ class CreditReason(str, Enum):  # noqa: UP042 - str-valued, it crosses into Post
     PURCHASE = 'purchase'
     GENERATION = 'generation'
     REFUND = 'refund'
+    #: Somebody this account invited made their first purchase.
+    REFERRAL = 'referral'
     ADJUSTMENT = 'adjustment'
 
 
@@ -119,10 +172,6 @@ class CreditEntry:
     note: str
     resume_id: int | None
     created_at: str
-
-    @property
-    def is_credit(self) -> bool:
-        return self.amount > 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -163,6 +212,84 @@ class ProfileMaterial:
         }
 
 
+#: Four is the fewest a radar reads as a shape; six is where the captions around
+#: a small chart start colliding.
+MAX_COVERAGE = 6
+
+
+def _coverage(raw: Any) -> list[dict[str, Any]]:
+    """The scored areas, clamped, and dropped when they are not usable.
+
+    A radar is the one thing on the result page that a bad answer breaks
+    visibly: a missing axis leaves a hole in the outline and a value of 40 on a
+    0-to-10 scale draws a spike off the card. So an entry needs a name and both
+    numbers, and both numbers are clamped rather than trusted.
+
+    Fewer than three usable entries is not a shape, and the page draws nothing
+    rather than a triangle pretending to be a reading.
+    """
+    if not isinstance(raw, list):
+        return []
+
+    found: list[dict[str, Any]] = []
+
+    for item in raw[:MAX_COVERAGE]:
+        if not isinstance(item, dict):
+            continue
+
+        area = str(item.get('area') or '').strip()
+
+        if not area:
+            continue
+
+        found.append({
+            'area': area[:28],
+            'required': _axis(item.get('required')),
+            'covered': _axis(item.get('covered')),
+        })
+
+    return found if len(found) >= 3 else []
+
+
+#: What a gap list may hold before it stops being a list somebody reads.
+MAX_GAPS_ON_A_RESUME = 12
+
+
+def _gaps_of(raw: Any) -> list[dict[str, str]]:
+    """The missing skills, each with the reason it is worth closing.
+
+    A model that answers with plain strings still produces usable gaps: the
+    skill survives and the reason is simply absent, which the page draws as a
+    name with no note under it.
+    """
+    if not isinstance(raw, list):
+        return []
+
+    found: list[dict[str, str]] = []
+
+    for item in raw[:MAX_GAPS_ON_A_RESUME]:
+        if isinstance(item, dict):
+            skill = str(item.get('skill') or '').strip()
+            why = str(item.get('why') or '').strip()
+        else:
+            skill, why = str(item).strip(), ''
+
+        if skill:
+            found.append({'skill': skill, 'why': why})
+
+    return found
+
+
+def _axis(raw: Any) -> int:
+    """A 0-to-10 value, whatever the model said."""
+    try:
+        value = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return 0
+
+    return max(0, min(10, value))
+
+
 @dataclass
 class ResumeContent:
     """What the model chose: the resume as data, never as LaTeX.
@@ -180,6 +307,31 @@ class ResumeContent:
     education: list[dict[str, str]] = field(default_factory=list)
     certificates: list[dict[str, str]] = field(default_factory=list)
     rationale: str = ''
+    #: Why the page reads the way it does, one note per section, shown beside
+    #: the finished PDF. Commentary rather than content: the fidelity check
+    #: leaves them alone because they make no claim about the candidate.
+    annotations: list[dict[str, Any]] = field(default_factory=list)
+    #: How the profile fits this posting, 0 to 10, and one sentence on why.
+    #:
+    #: These four — the score, the sentence, the strengths and the gaps — used
+    #: to come back from the cheap reading that runs while somebody is still
+    #: pasting an advert. Everything here compares the candidate *against* the
+    #: posting, which means every one of them needs the profile in the prompt
+    #: and a model good enough to judge it, on a call that fires on every
+    #: keystroke and costs the person nothing. They are produced by the
+    #: generation now: the reading reads the advert, and the comparison is part
+    #: of the work a credit pays for.
+    match_score: int = 0
+    match_summary: str = ''
+    #: Up to four things the profile already covers that this posting asks for.
+    strengths: list[str] = field(default_factory=list)
+    #: ``{skill, why}``: what the posting asks for that the profile does not
+    #: show, and why that one is worth learning for *this* person. The reason is
+    #: the useful half — a list of missing words is a list anybody could write.
+    gaps: list[dict[str, str]] = field(default_factory=list)
+    #: ``{area, required, covered}`` per area, four to six of them, drawn as a
+    #: radar under the finished page.
+    coverage: list[dict[str, Any]] = field(default_factory=list)
 
     provider: str = ''
     findings: list[FidelityFinding] = field(default_factory=list)
@@ -196,6 +348,29 @@ class ResumeContent:
             education=list(payload.get('education') or []),
             certificates=list(payload.get('certificates') or []),
             rationale=str(payload.get('rationale') or ''),
+            match_score=_axis(payload.get('match_score')),
+            match_summary=str(payload.get('match_summary') or ''),
+            strengths=[
+                str(line).strip()
+                for line in (payload.get('strengths') or [])
+                if str(line).strip()
+            ][:4],
+            gaps=_gaps_of(payload.get('gaps')),
+            coverage=_coverage(payload.get('coverage')),
+            annotations=[
+                {
+                    'section': str(note.get('section') or '').strip().lower(),
+                    'anchor': str(note.get('anchor') or '').strip(),
+                    'keywords': [
+                        str(word).strip()
+                        for word in (note.get('keywords') or [])
+                        if str(word).strip()
+                    ],
+                    'note': str(note.get('note') or '').strip(),
+                }
+                for note in (payload.get('annotations') or [])
+                if str(note.get('note') or '').strip()
+            ],
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -208,6 +383,10 @@ class ResumeContent:
             'education': self.education,
             'certificates': self.certificates,
             'rationale': self.rationale,
+            'annotations': self.annotations,
+            'match_score': self.match_score,
+            'match_summary': self.match_summary,
+            'coverage': self.coverage,
             'provider': self.provider,
             'findings': [finding.as_dict() for finding in self.findings],
         }
@@ -229,11 +408,33 @@ class ResumeContent:
         return content
 
 
-@dataclass
-class Resume:
-    """One generation: the posting that asked for it and everything it produced."""
+@dataclass(frozen=True)
+class Created:
+    """A row that was just made, under both of its names.
+
+    The caller needs the key to queue the work and charge for it, and the UUID
+    to answer the request with. Returning one and looking up the other would be
+    a second query for something the INSERT already knew.
+    """
 
     id: int
+    public_id: str
+
+
+@dataclass
+class Resume:
+    """One generation: the posting that asked for it and everything it produced.
+
+    Two identifiers, and the split is deliberate. ``id`` is the key rows are
+    joined on -- translations, credit entries and model calls all point at it --
+    and it stays an integer because 8 bytes index better than 16 and nothing
+    outside ever sees it. ``public_id`` is what a client is given and what a URL
+    carries: a sequential id there invites walking the range and publishes how
+    many resumes exist.
+    """
+
+    id: int
+    public_id: str
     #: Which signed-in identity owns this row. ``None`` for resumes created
     #: while authentication was switched off.
     owner: str | None
@@ -248,6 +449,15 @@ class Resume:
     error: str | None
     created_at: str
     updated_at: str
+    #: Which layout it was asked for. Stored on the row so a resume fetched
+    #: again a year later comes out looking the way it did on the day.
+    template: str = DEFAULT_TEMPLATE
+    #: The reading's public name, when there was a reading. Brought along by the
+    #: join so the boundary never has to publish the key.
+    insight_public_id: str | None = None
+    #: The reading of the posting that was on screen when this was asked for,
+    #: when there was one.
+    insight_id: int | None = None
 
     @property
     def is_running(self) -> bool:
@@ -280,6 +490,84 @@ class Resume:
             return self.created_at
 
 @dataclass(frozen=True)
+class JobInsight:
+    """What a cheap model read out of a posting, and how it scored the fit.
+
+    Stored rather than recomputed on every render, for three reasons and the
+    third is the important one: the call costs money, the answer is not
+    deterministic, and the number on screen is the one the person decided on. A
+    match score that quietly changed between reading it and clicking the button
+    would be a different number than the one they agreed to.
+
+    Nothing here reaches a resume. It is read by the page and by the check that
+    the posting was looked at before a credit is spent -- the generator gets the
+    posting text itself, like it always did, and can still only claim what the
+    profile backs.
+    """
+
+    id: int
+    #: What a client addresses this reading by. See ``Created``.
+    public_id: str
+    owner: str | None
+    link: str
+    job_posting: str
+    title: str
+    company: str
+    summary: str
+    seniority: str
+    arrangement: str
+    #: Zero when the posting states nothing and the model would not guess.
+    pay_low: float
+    pay_high: float
+    pay_currency: str
+    pay_period: str
+    #: False when the range is the model's estimate rather than the posting's
+    #: own words. The page has to say which, and this is how it knows.
+    pay_is_stated: bool
+    #: The same reading in each interface language, keyed by code:
+    #: ``{'pt': {...}, 'en': {...}, 'es': {...}}``, each holding the prose
+    #: fields -- summary, seniority, arrangement, match_summary, strengths, gaps.
+    #:
+    #: Written once, by the call that read the posting, and that is the point.
+    #: The reading is stored rather than recomputed because the number on screen
+    #: is the one somebody decided on; the same argument applies to the language
+    #: they read it in. Translating later would mean a second model call to
+    #: restate a judgement that was already made, and a switch that costs money
+    #: and can fail is a switch people stop touching.
+    #:
+    #: The flat fields above hold whichever language was asked for when the
+    #: reading was made, so a row written before this existed still reads.
+    readings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Which language the flat fields above are written in, and therefore which
+    #: entry of ``readings`` is the original rather than a translation of it.
+    language: str = 'en'
+    provider: str = ''
+    created_at: str = ''
+
+    def reading_in(self, language: str) -> dict[str, Any]:
+        """The prose for one language, falling back to what was stored flat.
+
+        Never raises and never returns nothing: a reading from before this was
+        added has an empty ``readings``, and a panel showing blank fields would
+        be worse than one showing the language it was written in.
+        """
+        found = self.readings.get(language)
+
+        if isinstance(found, dict) and found:
+            return found
+
+        return {
+            'summary': self.summary,
+            'seniority': self.seniority,
+            'arrangement': self.arrangement,
+        }
+
+    @property
+    def has_pay(self) -> bool:
+        return self.pay_high > 0 or self.pay_low > 0
+
+
+@dataclass(frozen=True)
 class ModelUsage:
     """What one call to one model consumed.
 
@@ -300,10 +588,6 @@ class ModelUsage:
     purpose: str = 'selection'
     attempt: int = 1
     ok: bool = True
-
-    @property
-    def total_tokens(self) -> int:
-        return self.input_tokens + self.output_tokens
 
 
 @dataclass(frozen=True)
@@ -336,3 +620,64 @@ class EmbeddingResult:
 
     vectors: list[list[float]]
     usage: list[ModelUsage] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class FetchedPage:
+    """What came back from opening a link, before anything judged it.
+
+    Deliberately dumb: an address, a title and a block of text. No opinion about
+    whether the page is a job posting, because the thing that opened it cannot
+    tell -- a browser reports a cookie wall, a login screen and a real advert
+    with equal confidence, and every one of them is a page that loaded.
+
+    ``final_url`` is separate from ``url`` because they differ exactly when it
+    matters: a redirect. A posting that was reached through three hops of
+    tracking links should be recorded as where it actually ended up.
+    """
+
+    url: str
+    final_url: str
+    title: str
+    text: str
+
+    #: What the page published *about itself*: its Open Graph tags and any
+    #: ``schema.org`` JSON-LD, flattened to text.
+    #:
+    #: A second field rather than more ``text`` because the two are read
+    #: differently and one of them is often the only one that works. A job board
+    #: that shows a guest a sign-in wall still ships a ``JobPosting`` block with
+    #: the whole description in it -- that is what its own link previews and
+    #: Google's index are built from -- so a fetcher that read only the rendered
+    #: body threw away the advert and reported a login screen. Which is exactly
+    #: what a LinkedIn posting did.
+    published: str = ''
+
+    @property
+    def is_empty(self) -> bool:
+        """Nothing worth showing a model. A page can load and say nothing.
+
+        Either source will do. A walled page with a full ``JobPosting`` in its
+        metadata is not empty, and a page with no metadata at all is fine when
+        the advert is simply on it.
+        """
+        return not self.text.strip() and not self.published.strip()
+
+
+@dataclass(frozen=True)
+class ImportedPosting:
+    """A job posting pulled out of a page, once a model agreed it was one.
+
+    ``job_posting`` is the advert with the page's furniture removed -- the nav,
+    the cookie banner, the "similar roles" rail -- and it is what a resume gets
+    tailored to. It is an extraction rather than a summary on purpose: the
+    generator's whole guarantee is that it works from what the posting says, and
+    a paraphrase would put a model's words where the requirements used to be.
+    """
+
+    link: str
+    final_url: str
+    title: str
+    company: str
+    job_posting: str
+    provider: str = ''

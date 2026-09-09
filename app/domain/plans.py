@@ -44,9 +44,14 @@ from dataclasses import dataclass
 #: headroom, and the dashboard is what says whether it is still there.
 COST_PER_RESUME_CENTS = 28
 
-#: Given on sign-up, once. The cost of proving the product works — which, here,
-#: means showing somebody a resume that was checked against their own profile.
-WELCOME_CREDITS = 3
+#: Nobody is given credits for arriving.
+#:
+#: There were three, and the argument for them was the cost of proving the
+#: product works. What it actually proved was that three generations is enough
+#: to get a resume and leave, and the plan that advertised them -- "Teste,
+#: grátis, três currículos, já incluso" -- was a price of zero on the only
+#: thing this sells. An account now starts empty and the first credit is bought.
+WELCOME_CREDITS = 0
 
 
 @dataclass(frozen=True)
@@ -64,10 +69,6 @@ class Plan:
 
     #: The one the page points at. Exactly one plan should carry it.
     highlighted: bool = False
-
-    @property
-    def price(self) -> float:
-        return self.price_cents / 100
 
     @property
     def price_per_resume_cents(self) -> float:
@@ -90,13 +91,6 @@ class Plan:
 #: The catalogue. Code, not a table: prices change with a deploy and a release
 #: note, not with an UPDATE nobody can find the reason for six months later.
 PLANS: tuple[Plan, ...] = (
-    Plan(
-        code='free',
-        name='Teste',
-        credits=WELCOME_CREDITS,
-        price_cents=0,
-        blurb='Três currículos para ver se serve. Sem cartão.',
-    ),
     Plan(
         code='starter',
         name='Início',
@@ -130,11 +124,6 @@ PLANS: tuple[Plan, ...] = (
 )
 
 PLANS_BY_CODE = {plan.code: plan for plan in PLANS}
-
-#: Bought credits last a year. Long enough that nobody loses what they paid for
-#: between two job searches, short enough that the liability does not sit on the
-#: books forever.
-CREDIT_VALIDITY_DAYS = 365
 
 
 def find_plan(code: str) -> Plan | None:

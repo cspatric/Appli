@@ -22,12 +22,27 @@ from typing import Any
 
 #: Name of the tool the model calls to hand the resume over. It shows up in
 #: Bedrock's response, so it is worth keeping readable: it is what a log shows.
+#:
+#: It is also the *default* rather than the only one. A schema may name itself
+#: with ``title`` and ``description``, and the Bedrock adapter reads those --
+#: which is what stops every structured call in the application from arriving at
+#: the provider announcing itself as ``build_resume``. A classification is not a
+#: resume, and a log that says it is makes the cheap call and the expensive one
+#: indistinguishable.
 TOOL_NAME = 'build_resume'
 
 TOOL_DESCRIPTION = (
     'Hands over the resume chosen for the job posting. Call this tool once, with the '
     'final content; do not write the resume as free text.'
 )
+
+
+def tool_of(schema: dict[str, Any]) -> tuple[str, str]:
+    """What to call the tool for this schema, and how to describe it."""
+    return (
+        str(schema.get('title') or TOOL_NAME),
+        str(schema.get('description') or TOOL_DESCRIPTION),
+    )
 
 
 def _string_list(description: str, maximum: int) -> dict[str, Any]:
@@ -135,8 +150,191 @@ def resume_schema() -> dict[str, Any]:
                 'type': 'string',
                 'description': 'Two or three sentences: what you prioritised, what you left out, and why.',
             },
+            'match_score': {
+                'type': 'integer',
+                'description': (
+                    'How well the profile you were given fits this posting, 0 to 10. Judge '
+                    'against that profile and not against an ideal candidate: 10 is "this '
+                    'profile is what the posting asks for", 5 is "half of it", 0 is "a '
+                    'different field".'
+                ),
+            },
+            'match_summary': {
+                'type': 'string',
+                'description': (
+                    'One sentence saying why that score, in the language of the resume.'
+                ),
+            },
+            'strengths': {
+                'type': 'array',
+                'description': (
+                    'Up to four things in the profile this posting asks for. ONE THING '
+                    'EACH, at most twelve words: a technology, a responsibility, a number '
+                    'of years. Never a dump of every skill in the profile. No numbering '
+                    'and no bullet characters — the page draws the list, so "(1) Python" '
+                    'arrives on screen as "(1) Python".'
+                ),
+                'maxItems': 4,
+                'items': {'type': 'string', 'maxLength': 90},
+            },
+            'gaps': {
+                'type': 'array',
+                'description': (
+                    'Every named thing the posting asks for that the profile does not '
+                    'show, up to twelve. Named, not softened: this is the list somebody '
+                    'acts on, and it feeds a learning roadmap. Go through the posting and '
+                    'list each one separately — every tool, platform, certification, '
+                    'integration and domain it names. A posting mentioning Gong, Guru, '
+                    'DocuSign, Salesforce Flow and two certifications has six gaps, not '
+                    'two certifications and "some CRM tooling". Do not stop early when '
+                    'there are more: a short list reads as "you are nearly there", which '
+                    'is a lie when the posting names a dozen. Leave out only what the '
+                    'profile genuinely covers.'
+                ),
+                'maxItems': 12,
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'skill': {
+                            'type': 'string',
+                            'description': (
+                                'ONE missing skill, named as the posting names it, at most '
+                                'six words. One per item: "HubSpot" and "Salesforce" are '
+                                'two gaps, not one called "HubSpot and Salesforce '
+                                'integrations". Copied verbatim — "Salesforce Platform '
+                                'Developer I" is a certification, not a phrase to reword.'
+                            ),
+                            'maxLength': 60,
+                        },
+                        'why': {
+                            'type': 'string',
+                            'description': (
+                                'One sentence on why this one is worth learning FOR THIS '
+                                'CANDIDATE: name something concrete from their profile that '
+                                'it builds on, and what it would open up. It has to be '
+                                'specific enough that it could not be said about somebody '
+                                'else. "Is required for the role and is not present in the '
+                                "candidate's profile\" is FORBIDDEN — that is the definition "
+                                'of a gap, not a reason, and this list already says it about '
+                                'every item on it. A definition of the technology is equally '
+                                'useless.'
+                            ),
+                        },
+                    },
+                    'required': ['skill'],
+                },
+            },
+            'coverage': {
+                'type': 'array',
+                'description': (
+                    'The four to six areas this posting is really about, each scored twice: '
+                    'how hard the POSTING leans on it, and how much the CANDIDATE PROFILE '
+                    'shows of it. Drawn as two outlines over each other beside the finished '
+                    'page, so it only says something where the two disagree — six areas '
+                    'scored 8 and 8 is a shape with nothing in it. Take the areas from the '
+                    'posting itself, not from a fixed list: a Salesforce admin role has '
+                    '"Sales Cloud", "Automation", "Reporting", "Integrations", not "hard '
+                    'skills" and "soft skills".'
+                ),
+                'minItems': 4,
+                'maxItems': 6,
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'area': {
+                            'type': 'string',
+                            'description': (
+                                'The area, at most three words, in the language of the '
+                                'resume. It is printed around a small chart, so '
+                                '"Integrations" fits and "Experience with integration '
+                                'tooling" does not.'
+                            ),
+                            'maxLength': 28,
+                        },
+                        'required': {
+                            'type': 'integer',
+                            'description': (
+                                'How hard the posting leans on that area, 0 to 10. 10 is '
+                                '"the job is this"; 3 is "mentioned once as a nice to have".'
+                            ),
+                        },
+                        'covered': {
+                            'type': 'integer',
+                            'description': (
+                                'How much the profile shows of that area, 0 to 10, judged '
+                                'against the material you were given and not against an '
+                                'ideal candidate. 0 is "nothing in the profile touches this".'
+                            ),
+                        },
+                    },
+                    'required': ['area', 'required', 'covered'],
+                },
+            },
+            'annotations': {
+                'type': 'array',
+                'description': (
+                    'Up to five notes on the page you just wrote, each about one section. '
+                    'They are shown beside the finished resume, next to the part they are '
+                    'about, so somebody can see why it reads the way it does before sending '
+                    'it. Explain the choice; do not restate the content.'
+                ),
+                'maxItems': 5,
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'section': {
+                            'type': 'string',
+                            'description': (
+                                'Which section the note is about: summary, skills, experience, '
+                                'projects, education or certificates.'
+                            ),
+                        },
+                        'anchor': {
+                            'type': 'string',
+                            'description': (
+                                'A short exact quote from what you wrote in that section, under '
+                                '60 characters, so the page can point at the right line. Copy it '
+                                'character for character or leave it empty.'
+                            ),
+                        },
+                        'keywords': _string_list(
+                            'The words from the posting this choice answers, as the posting '
+                            'writes them.',
+                            5,
+                        ),
+                        'note': {
+                            'type': 'string',
+                            'description': (
+                                'One or two sentences: why this was chosen, and why it answers '
+                                'the posting. Written to the candidate.'
+                            ),
+                        },
+                    },
+                    'required': ['section', 'note'],
+                },
+            },
         },
-        'required': ['title', 'summary', 'skills', 'experience', 'rationale'],
+        # `gaps` and the two match fields are required, and that is a fix rather
+        # than tidiness. They were optional, which for a model is permission:
+        # they are the three most expensive fields in this schema — each one
+        # needs the whole profile weighed against the whole posting — so an
+        # optional one is the first thing dropped under pressure. The page then
+        # drew a match score with an empty column beside it, which is the exact
+        # question somebody opens this screen to answer ("what am I missing")
+        # going unanswered while the flattering half is shown.
+        #
+        # An empty `gaps` is still a legal answer, and the honest one when the
+        # profile covers the posting. What is no longer legal is silence.
+        'required': [
+            'title',
+            'summary',
+            'skills',
+            'experience',
+            'rationale',
+            'gaps',
+            'match_score',
+            'match_summary',
+        ],
     }
 
 
@@ -162,3 +360,293 @@ def to_gemini_dialect(schema: Any) -> Any:
         return [to_gemini_dialect(item) for item in schema]
 
     return schema
+
+
+#: What the gate is asked. Two fields, and the second one earns its place: a
+#: rejection with no reason is a customer told "no" with nothing to act on, and
+#: it is also the only way to find out whether the classifier is refusing the
+#: right things.
+POSTING_GATE_SCHEMA: dict[str, Any] = {
+    'title': 'classify_input',
+    'description': (
+        'Reports whether the text handed over is a job posting. Call this tool once.'
+    ),
+    'type': 'object',
+    'properties': {
+        'is_job_posting': {
+            'type': 'boolean',
+            'description': (
+                'True when the text is a job or internship posting -- a role being '
+                'advertised, with requirements, responsibilities or a company hiring. '
+                'False for anything else: an article, a resume, a question, a product '
+                'description, a fragment, or nonsense.'
+            ),
+        },
+        'reason': {
+            'type': 'string',
+            'description': (
+                'One short sentence, in the same language as the text, saying what the '
+                'text is. Shown to the person who submitted it when it is refused.'
+            ),
+        },
+    },
+    'required': ['is_job_posting', 'reason'],
+}
+
+
+#: The interface's three languages, named for a prompt rather than coded.
+#:
+#: A model told to answer in "pt" sometimes answers in Portuguese and sometimes
+#: in whatever the posting was written in; told to answer in "Brazilian
+#: Portuguese" it does the first thing every time.
+#: What the cheap model reports about a posting, before a resume is asked for.
+#:
+#: One language: the one that was asked for. It used to ask for all three at
+#: once, and that went wrong in two ways worth remembering — the prose drifted
+#: between the versions, and a language that came back short could not be asked
+#: for again without buying the other two a second time. Writing is one job and
+#: saying it again is another, so the second one is a separate, cheaper call
+#: against ``TRANSLATION_SCHEMA``.
+#:
+#: Every field here is something a person reads on screen rather than something
+#: the generator consumes. That is the constraint that shaped it: nothing here
+#: reaches the resume, so a wrong guess costs a number somebody can disagree
+#: with, not a claim on a document.
+#:
+#: The pay fields are two numbers and a flag, and the flag is the honest half. A
+#: posting that states its range is quoting; a posting that does not is being
+#: estimated at, and a page that shows both the same way is lying about which
+#: one it has.
+POSTING_INSIGHT_SCHEMA: dict[str, Any] = {
+    'title': 'read_posting',
+    'description': (
+        'Reports what a job posting says and how well the candidate profile fits it. '
+        'Call this tool once.'
+    ),
+    'type': 'object',
+    'properties': {
+        'title': {
+            'type': 'string',
+            'description': 'The role as advertised, e.g. "Senior Backend Engineer". No company.',
+        },
+        'company': {
+            'type': 'string',
+            'description': 'Who is hiring, if the text says. Empty string when it does not.',
+        },
+        'summary': {
+            'type': 'string',
+            'description': (
+                'Two or three sentences on what the role actually is: the work, the stack, '
+                'the seniority. Written for the candidate, in the language asked for.'
+            ),
+        },
+        'seniority': {
+            'type': 'string',
+            'description': (
+                'The seniority in one word or two, in the language asked for — a chip '
+                'reading "senior" under a Portuguese heading reads as a bug.'
+            ),
+        },
+        'arrangement': {
+            'type': 'string',
+            'description': (
+                'Remote, hybrid or on-site, in the language asked for. Empty when the '
+                'posting is silent.'
+            ),
+        },
+        'pay_low': {
+            'type': 'number',
+            'description': (
+                'Bottom of the pay range, as a number with no currency symbol or '
+                'separators. NEVER 0 and never omitted. When the posting states a range, '
+                'quote it. When it does not — which is most postings — estimate the '
+                'going rate for this role, at this seniority, in this location, and give '
+                'that. An estimate you are unsure of is worth more here than nothing: '
+                'somebody is deciding whether this vacancy is worth their time, and "no '
+                'idea" is the one answer that helps with nothing.'
+            ),
+        },
+        'pay_high': {
+            'type': 'number',
+            'description': (
+                'Top of the range, same units and currency as pay_low. NEVER 0 and never '
+                'omitted; see pay_low. If you can only name one number, put it in both.'
+            ),
+        },
+        'pay_currency': {
+            'type': 'string',
+            'description': (
+                'Three-letter code: BRL, USD, EUR. Guess it from where the job is — a '
+                'remote role advertised by a US company pays USD unless it says otherwise.'
+            ),
+        },
+        'pay_period': {
+            'type': 'string',
+            'description': 'What the range is per: month, year, or hour.',
+        },
+        'pay_is_stated': {
+            'type': 'boolean',
+            'description': (
+                'True only when the posting itself gives the numbers. False when they are '
+                'your estimate. This is the field that keeps the estimate honest: the '
+                'page prints "approximate" beside a false one, so estimating is not '
+                'pretending.'
+            ),
+        },
+    },
+    # The pay is required, and that is the fix for a reading that came back
+    # saying "the posting does not say, and I did not risk a number". A range is
+    # the second thing anybody wants from a vacancy; a blank there is a reading
+    # that did half its job. `pay_is_stated` is what makes demanding it safe —
+    # an estimate arrives labelled as one.
+    'required': ['title', 'summary', 'pay_low', 'pay_high', 'pay_currency', 'pay_period'],
+}
+
+TRANSLATION_SCHEMA: dict[str, Any] = {
+    'title': 'translate_strings',
+    'description': (
+        'Returns every string handed over, translated, in the same order and the same '
+        'number. Call this tool once.'
+    ),
+    'type': 'object',
+    'properties': {
+        'texts': {
+            'type': 'array',
+            'description': (
+                'One translation per input string, in the order they were given. Same '
+                'length as the input, always: a missing or extra entry makes the whole '
+                'answer unusable.'
+            ),
+            'items': {'type': 'string'},
+        },
+    },
+    'required': ['texts'],
+}
+
+
+def translation_schema() -> dict[str, Any]:
+    """The shape the translator answers in."""
+    return TRANSLATION_SCHEMA
+
+
+def posting_insight_schema() -> dict[str, Any]:
+    """The shape the cheap reader answers in."""
+    return POSTING_INSIGHT_SCHEMA
+
+
+#: What the importer is asked about a scraped page.
+#:
+#: A stricter question than the gate's, because the input is worse. The gate
+#: judges text a person pasted, having looked at it; this judges whatever a
+#: browser found at an address, which is very often not an advert at all -- a
+#: results list, a login wall, a cookie notice, an expired posting, a careers
+#: landing page, or the site's 404. So the schema asks for three things instead
+#: of one: the verdict, the evidence for it, and -- only when the verdict is yes
+#: -- the advert itself, lifted out of the page's furniture.
+SCRAPED_POSTING_SCHEMA: dict[str, Any] = {
+    'title': 'extract_job_posting',
+    'description': (
+        'Reports whether a fetched web page is one specific job posting, and if it is, '
+        'copies the posting out of the surrounding page. Call this tool once.'
+    ),
+    'type': 'object',
+    'properties': {
+        'is_job_posting': {
+            'type': 'boolean',
+            'description': (
+                'True ONLY when this page is one specific role being advertised, with '
+                'its requirements or responsibilities present in the text. '
+                'False for: a list or search of several vacancies; a careers or '
+                'company landing page; a sign-in, paywall, captcha or cookie-consent '
+                'screen; an error or "posting no longer available" page; an article '
+                'about hiring; a job board home page; a page whose advert clearly did '
+                'not finish loading. When in doubt, answer false.'
+            ),
+        },
+        'reason': {
+            'type': 'string',
+            'description': (
+                'One short sentence, in the same language as the page, naming what the '
+                'page actually is. Shown to the person who submitted the link, so it '
+                'has to be specific -- "this is a list of 20 vacancies, not one of '
+                'them" rather than "not a job posting".'
+            ),
+        },
+        'job_posting': {
+            'type': 'string',
+            'description': (
+                'The advert itself, copied VERBATIM out of the page: the role, the '
+                'requirements, the responsibilities, the benefits and the location, '
+                'with the navigation, cookie banners, footers, "similar jobs" rails '
+                'and repeated menus removed. Do NOT summarise, translate, reorder or '
+                'add anything -- a resume is tailored against these exact words. '
+                'Empty string when is_job_posting is false.'
+            ),
+        },
+        'title': {
+            'type': 'string',
+            'description': 'The role as the posting names it. Empty when unknown.',
+        },
+        'company': {
+            'type': 'string',
+            'description': 'The hiring company. Empty when the page does not say.',
+        },
+    },
+    'required': ['is_job_posting', 'reason', 'job_posting', 'title', 'company'],
+}
+
+
+JUDGEMENT_SCHEMA: dict[str, Any] = {
+    'title': 'score_resume',
+    'description': (
+        'Scores one generated resume against the rubric it was given. Call this tool once.'
+    ),
+    'type': 'object',
+    'properties': {
+        'scores': {
+            'type': 'array',
+            'description': 'One entry per criterion, in the order the rubric lists them.',
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'key': {
+                        'type': 'string',
+                        'description': 'The criterion key, copied exactly from the rubric.',
+                    },
+                    'score': {
+                        'type': 'integer',
+                        'description': 'Whole number from 0 to 5, against that criterion\'s anchors.',
+                    },
+                    'reason': {
+                        'type': 'string',
+                        'description': (
+                            'One sentence naming the evidence in the resume that earned this '
+                            'score. A score without evidence cannot be argued with.'
+                        ),
+                    },
+                },
+                'required': ['key', 'score', 'reason'],
+            },
+        },
+        'summary': {
+            'type': 'string',
+            'description': 'One sentence: the single change that would most improve this resume.',
+        },
+    },
+    'required': ['scores', 'summary'],
+}
+
+
+def scraped_posting_schema() -> dict[str, Any]:
+    """The shape the importer answers in, having been shown a fetched page."""
+    return SCRAPED_POSTING_SCHEMA
+
+
+def posting_gate_schema() -> dict[str, Any]:
+    """The shape the cheap classifier answers in."""
+    return POSTING_GATE_SCHEMA
+
+
+def judgement_schema() -> dict[str, Any]:
+    """The shape a judging model answers in."""
+    return JUDGEMENT_SCHEMA

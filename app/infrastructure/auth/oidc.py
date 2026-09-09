@@ -190,6 +190,9 @@ class OidcProvider:
             email=email,
             email_verified=bool(claims.get('email_verified')),
             name=str(claims.get('name') or email.split('@')[0]),
+            # Part of the `profile` scope this already asks for, so it costs no
+            # extra permission. Empty for an account with no photograph.
+            picture=str(claims.get('picture') or ''),
         )
 
     def _discover(self) -> dict[str, Any]:

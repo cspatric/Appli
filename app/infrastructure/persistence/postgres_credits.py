@@ -62,7 +62,7 @@ class PostgresCreditLedger:
                 raise InsufficientCredits(balance=current, needed=amount)
 
             self._write(
-                connection, owner, -amount, CreditReason.GENERATION, 'Geração de currículo', resume_id
+                connection, owner, -amount, CreditReason.GENERATION, 'Resume generation', resume_id
             )
 
             return current - amount
@@ -120,6 +120,15 @@ class PostgresCreditLedger:
             ).fetchone()
 
         return row is not None
+
+    def forget(self, owner: str) -> int:
+        """Delete an account's movements. The balance is the sum of them, so it goes too."""
+        with self._db.connect() as connection:
+            rows = connection.execute(
+                'DELETE FROM credit_entries WHERE owner = %s RETURNING id', (owner,)
+            ).fetchall()
+
+        return len(rows)
 
     @staticmethod
     def _write(

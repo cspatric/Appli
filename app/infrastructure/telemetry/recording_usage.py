@@ -50,3 +50,12 @@ class RecordingUsageLedger:
         )
 
         self._ledger.record(usage, resume_id=resume_id, owner=owner)
+
+    def disown(self, owner: str) -> int:
+        """Straight through: there is no metric to correct.
+
+        The Prometheus counters carry no owner label — deliberately, see
+        ``metrics.py`` — so an account leaving changes nothing there. Only the
+        rows behind it name anybody.
+        """
+        return self._ledger.disown(owner)

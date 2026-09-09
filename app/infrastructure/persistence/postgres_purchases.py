@@ -22,13 +22,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
+from ...domain.models import Created
 from .postgres import Database, stamp
 
 
 @dataclass(frozen=True)
 class Purchase:
     id: int
+    #: What the client polls with. See ``domain.models.Created`` for why the key
+    #: and the public name are two different things.
+    public_id: str
     owner: str
     email: str
     plan: str
@@ -75,7 +80,7 @@ class PostgresPurchases:
         checkout: str = '',
         method: str = 'link',
         order_id: str | None = None,
-    ) -> int:
+    ) -> Created:
         """Record what is being bought, before anybody pays for it.
 
         ``order_id`` is known up front for Pix -- we open the order ourselves --
@@ -88,18 +93,39 @@ class PostgresPurchases:
                 INSERT INTO purchases
                     (owner, email, plan, credits, cents, checkout, method, order_id)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
+                RETURNING id, public_id
                 """,
                 (owner, email.lower(), plan, credits, cents, checkout, method, order_id),
             ).fetchone()
 
-        return int(row['id']) if row else 0
+        if row is None:  # pragma: no cover - an INSERT ... RETURNING that returns nothing
+            raise RuntimeError('The purchase was not recorded.')
+
+        return Created(id=int(row['id']), public_id=str(row['public_id']))
 
     def by_order(self, order_id: str) -> Purchase | None:
         """The purchase this order belongs to, when we opened the order ourselves."""
         with self._db.connect() as connection:
             row = connection.execute(
                 'SELECT * FROM purchases WHERE order_id = %s LIMIT 1', (str(order_id),)
+            ).fetchone()
+
+        return self._to_purchase(row) if row else None
+
+    def find_public(self, public_id: str, owner: str) -> Purchase | None:
+        """One purchase by the id the page polls with.
+
+        The uuid is parsed first: Postgres raises on a malformed literal, and a
+        typo in a URL deserves a 404 rather than a 500.
+        """
+        try:
+            wanted = UUID(str(public_id))
+        except (ValueError, AttributeError, TypeError):
+            return None
+
+        with self._db.connect() as connection:
+            row = connection.execute(
+                'SELECT * FROM purchases WHERE public_id = %s AND owner = %s', (str(wanted), owner)
             ).fetchone()
 
         return self._to_purchase(row) if row else None
@@ -183,10 +209,25 @@ class PostgresPurchases:
 
         return [self._to_purchase(row) for row in rows]
 
+    def forget(self, owner: str) -> int:
+        """Delete an account's purchases.
+
+        A settled purchase has already put its credits in the ledger, and both
+        sides go together — leaving the payment behind would keep a name and an
+        email against an account that no longer exists.
+        """
+        with self._db.connect() as connection:
+            rows = connection.execute(
+                'DELETE FROM purchases WHERE owner = %s RETURNING id', (owner,)
+            ).fetchall()
+
+        return len(rows)
+
     @staticmethod
     def _to_purchase(row: dict[str, Any]) -> Purchase:
         return Purchase(
             id=row['id'],
+            public_id=str(row['public_id']),
             owner=row['owner'],
             email=row['email'],
             plan=row['plan'],

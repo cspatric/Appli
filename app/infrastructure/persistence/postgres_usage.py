@@ -88,6 +88,21 @@ class PostgresUsageLedger:
             )
 
 
+    def disown(self, owner: str) -> int:
+        """Clear the owner on an account's calls, keeping the tokens.
+
+        See the port: the personal half of these rows is the owner column, the
+        accounting half is everything else, and closing an account should take
+        the first without rewriting the second.
+        """
+        with self._db.connect() as connection:
+            rows = connection.execute(
+                'UPDATE model_calls SET owner = NULL WHERE owner = %s RETURNING id', (owner,)
+            ).fetchall()
+
+        return len(rows)
+
+
 class NoUsageLedger:
     """Records nothing, for the paths that have no database.
 
@@ -104,3 +119,6 @@ class NoUsageLedger:
         owner: str | None = None,
     ) -> None:
         return None
+
+    def disown(self, owner: str) -> int:
+        return 0

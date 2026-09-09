@@ -27,7 +27,7 @@ import logging
 from collections.abc import Callable
 
 from ..domain.errors import ResumeError
-from ..domain.models import Resume, ResumeStatus
+from ..domain.models import Resume, ResumeContent, ResumeStatus
 from ..domain.ports import ContentSelector, DocumentCompiler, DocumentRenderer, ResumeRepository
 
 log = logging.getLogger(__name__)
@@ -47,6 +47,7 @@ class GenerateResume:
         compiler: DocumentCompiler,
         on_failure: Callable[[int, BaseException], None] | None = None,
         on_content: Callable[[Resume], None] | None = None,
+        on_translate: Callable[[Resume, ResumeContent], None] | None = None,
     ) -> None:
         self._repository = repository
         self._selector = selector
@@ -61,6 +62,11 @@ class GenerateResume:
         # callback, for the same reason -- this use case has no business knowing
         # that a vector store exists.
         self._on_content = on_content or (lambda resume: None)
+        # And the other mirror: the finished resume said again in the languages
+        # it was not written in. A callback for the same reason as the other
+        # two — this use case has no business knowing that a translator exists,
+        # and a translation that fails must not fail a resume that did not.
+        self._on_translate = on_translate or (lambda resume, content: None)
 
     def execute(self, resume_id: int) -> None:
         """Both halves, in order, with failures recorded rather than raised.
@@ -103,7 +109,7 @@ class GenerateResume:
             owner=resume.owner,
             resume_id=resume_id,
         )
-        latex = self._renderer.render(content, resume.language)
+        latex = self._renderer.render(content, resume.language, resume.template, resume.owner)
 
         self._repository.update(
             resume_id,
@@ -119,6 +125,14 @@ class GenerateResume:
             self._on_content(resume)
         except Exception:  # noqa: BLE001 - bookkeeping, not the deliverable
             log.exception('The content hook for resume %s raised', resume_id)
+
+        # Same rule, same reason: the resume is finished and stored before
+        # anything is said again in another language, and a translator that
+        # cannot be reached leaves a resume in one language rather than none.
+        try:
+            self._on_translate(resume, content)
+        except Exception:  # noqa: BLE001 - a nicety, not the deliverable
+            log.exception('Translating resume %s raised', resume_id)
 
         return True
 

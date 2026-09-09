@@ -1,6 +1,7 @@
 """What gets measured in a generated resume.
 
-Two metrics, and neither means much without the other.
+Three metrics. The first two are deterministic and free; the third costs a model
+call and is only asked for when the run asks for it.
 
 FIDELITY is the same check that runs in production
 (``app.domain.fidelity``), used here as a score. It answers "did the model invent
@@ -12,6 +13,12 @@ hand-written labels in ``postings.yaml``. It has two halves: what had to appear
 (``expects``) and what had to stay out (``rejects``). The first half alone would
 be easy to game -- a resume that dumps the whole profile hits everything expected
 and chose nothing.
+
+JUDGEMENT answers "is it any good?", from a second model scored against a written
+rubric (``app.domain.judgement``). It is the only metric here that is an opinion,
+and it is treated as one: it never overrides fidelity, and ``passed`` does not
+depend on it. What it catches is what labels cannot -- a resume that hits every
+keyword and reads like a list of duties.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.domain.fidelity import normalise
+from app.domain.judgement import Judgement
 from app.domain.models import FidelityFinding, ResumeContent
 
 
@@ -37,6 +45,10 @@ class Score:
     intruding: list[str] = field(default_factory=list)
     pages: int | None = None
     error: str | None = None
+
+    #: ``None`` when no judge ran -- which is not the same as a bad score, and
+    #: the report says so rather than printing a zero nobody measured.
+    judgement: Judgement | None = None
 
     @property
     def is_faithful(self) -> bool:
@@ -71,6 +83,7 @@ def score_case(
     *,
     seconds: float,
     pages: int | None,
+    judgement: Judgement | None = None,
 ) -> Score:
     text = _resume_text(content)
 
@@ -82,4 +95,5 @@ def score_case(
         missing=[term for term in case.get('expects') or [] if normalise(term) not in text],
         intruding=[term for term in case.get('rejects') or [] if normalise(term) in text],
         pages=pages,
+        judgement=judgement,
     )

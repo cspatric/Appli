@@ -36,6 +36,15 @@ log = logging.getLogger(__name__)
 
 Method = Literal['pix', 'card']
 
+#: What shows on the buyer's statement. Short because acquirers truncate it, and
+#: a name nobody recognises on a statement is a chargeback being filed.
+SOFT_DESCRIPTOR = 'APPLI'
+
+#: Order statuses that mean the money arrived. ``autorizado`` is deliberately
+#: absent: an authorisation that was never captured is not a payment, and
+#: granting credits for one gives away a resume for a hold that can be released.
+PAID_STATUSES = frozenset({'aprovado', 'approved', 'paid', 'integrado'})
+
 #: What Appmax needs a phone to look like. A buyer types it however they like.
 DIGITS = re.compile(r'\D+')
 
@@ -75,15 +84,36 @@ class Buyer:
 
 
 @dataclass(frozen=True)
+class Card:
+    """A card, as this application is ever allowed to know one.
+
+    A token and the holder's name -- never a number, never a CVV. Appmax JS
+    turns the card into this in the browser, so the sensitive half goes from the
+    buyer straight to Appmax and no field here could hold it even by accident.
+    """
+
+    token: str
+    installments: int = 1
+
+    @property
+    def is_usable(self) -> bool:
+        return bool(self.token.strip())
+
+
+@dataclass(frozen=True)
 class Checkout:
     """What the page needs to collect the money."""
 
-    purchase_id: int
+    #: What the page polls with. A UUID, like every id that crosses out.
+    purchase_id: str
     plan: str
     credits: int
     cents: int
     method: Method
-    status: Literal['pix_pending', 'redirect', 'fulfilled']
+    #: ``paid`` is the card path settling in the page. ``redirect`` is gone: the
+    #: buyer no longer leaves for a hosted page, which is the whole point of
+    #: tokenising in the browser.
+    status: Literal['pix_pending', 'paid', 'refused', 'fulfilled']
 
     #: Pix: the image, the copy-and-paste string, and when it dies.
     pix_qrcode: str = ''
@@ -91,8 +121,9 @@ class Checkout:
     pix_expires_at: str = ''
     order_id: str = ''
 
-    #: Card: where to send the browser.
-    checkout_url: str = ''
+    #: Card: what Appmax called the order after the charge, so the page can say
+    #: "approved" or "declined" without asking again.
+    order_status: str = ''
 
     message: str = ''
 
@@ -105,14 +136,16 @@ class CheckoutService:
         self._payments = payments
         self._store = store
 
-    def open(self, *, owner: str, plan: Plan, method: Method, buyer: Buyer) -> Checkout:
+    def open(
+        self, *, owner: str, plan: Plan, method: Method, buyer: Buyer, card: Card | None = None
+    ) -> Checkout:
         if not self._payments.is_available():
             return self._demo(owner, plan, method)
 
         if method == 'pix':
             return self._pix(owner, plan, buyer)
 
-        return self._card(owner, plan, buyer)
+        return self._card(owner, plan, buyer, card or Card(token=''))
 
     # -- Pix -----------------------------------------------------------------
 
@@ -136,7 +169,7 @@ class CheckoutService:
         # Written down before the charge is asked for. If the Pix call fails
         # after the order exists, the record is what lets somebody find the
         # orphan instead of it becoming a payment nobody can attribute.
-        purchase_id = self._store.start(
+        purchase = self._store.start(
             owner=owner,
             email=buyer.email,
             plan=plan.code,
@@ -151,7 +184,7 @@ class CheckoutService:
         )
 
         return Checkout(
-            purchase_id=purchase_id,
+            purchase_id=purchase.public_id,
             plan=plan.code,
             credits=plan.credits,
             cents=plan.price_cents,
@@ -161,47 +194,90 @@ class CheckoutService:
             pix_code=charge.emv,
             pix_expires_at=charge.expires_at,
             order_id=str(order_id),
-            message='Pague o Pix para liberar os créditos. A tela avisa sozinha.',
+            message='Pay the Pix to release the credits. This page updates on its own.',
         )
 
     # -- Card ----------------------------------------------------------------
 
-    def _card(self, owner: str, plan: Plan, buyer: Buyer) -> Checkout:
-        link = self._payments.create_payment_link(
-            name=f'{plan.name} — {plan.credits} créditos',
-            description=plan.blurb,
-            value=plan.price_cents,
-            # Boleto rides along: it costs nothing to offer and some buyers only
-            # have that. Pix is absent here because it has its own path above,
-            # where the buyer never leaves the page.
-            payments=('credit-card', 'boleto'),
+    def _card(self, owner: str, plan: Plan, buyer: Buyer, card: Card) -> Checkout:
+        """Charge in the page, from a token the browser produced.
+
+        The same three steps as Pix -- customer, order, payment -- and it is the
+        third that differs: a token instead of a QR code, and an answer instead
+        of a wait. The buyer never leaves.
+
+        ``customer_id`` is needed by the payment as well as the order, which is
+        why it is kept rather than discarded after the order is made.
+        """
+        if not card.is_usable:
+            raise PaymentFailed(
+                'This card was not tokenised. The page has to run Appmax JS and send '
+                'the token it produces; a card number is never accepted here.'
+            )
+
+        customer_id = self._payments.create_customer(
+            first_name=buyer.first_name,
+            last_name=buyer.last_name,
+            email=buyer.email,
+            phone=buyer.digits_phone,
+            ip=buyer.ip,
+            document_number=buyer.digits_document or None,
+            products=[self._product(plan)],
         )
 
-        checkout_url = next(
-            (str(link[key]) for key in ('checkout_url', 'url', 'payment_link', 'link')
-             if str(link.get(key) or '').startswith('http')),
-            '',
+        order_id = self._payments.create_order(
+            customer_id=customer_id,
+            products=[self._product(plan)],
+            products_value=plan.price_cents,
         )
 
-        purchase_id = self._store.start(
+        # Written before the charge, like the Pix path and for the same reason:
+        # a payment that succeeds while this row does not exist is money nobody
+        # can attribute to an account.
+        purchase = self._store.start(
             owner=owner,
             email=buyer.email,
             plan=plan.code,
             credits=plan.credits,
             cents=plan.price_cents,
-            checkout=checkout_url,
             method='card',
+            order_id=str(order_id),
         )
 
+        self._payments.pay_with_card(
+            order_id=order_id,
+            customer_id=customer_id,
+            token=card.token,
+            holder_name=buyer.name,
+            holder_document=buyer.digits_document,
+            installments=card.installments,
+            soft_descriptor=SOFT_DESCRIPTOR,
+        )
+
+        # Read back rather than believed. A 201 from the payment endpoint means
+        # the request was accepted, and "authorised" is not "captured" -- the
+        # order is what says which happened, and the credits follow that.
+        status = str(self._payments.order(order_id).get('status') or '')
+        paid = status in PAID_STATUSES
+
+        if paid:
+            self._store.mark_paid(purchase.id)
+            self._billing.fulfil(owner, plan)
+
         return Checkout(
-            purchase_id=purchase_id,
+            purchase_id=purchase.public_id,
             plan=plan.code,
             credits=plan.credits,
             cents=plan.price_cents,
             method='card',
-            status='redirect',
-            checkout_url=checkout_url,
-            message='Você vai pagar na página segura da Appmax. O cartão não passa por aqui.',
+            status='paid' if paid else 'refused',
+            order_id=str(order_id),
+            order_status=status,
+            message=(
+                'Payment approved. The credits are on your account.'
+                if paid
+                else 'The card was refused. Nothing was charged — try another card or pay by Pix.'
+            ),
         )
 
     # -- No merchant credentials ---------------------------------------------
@@ -214,25 +290,25 @@ class CheckoutService:
         """
         self._billing.fulfil(owner, plan)
 
-        purchase_id = self._store.start(
+        purchase = self._store.start(
             owner=owner, email='', plan=plan.code, credits=plan.credits,
             cents=plan.price_cents, method=method,
         )
-        self._store.mark_paid(purchase_id)
+        self._store.mark_paid(purchase.id)
 
         return Checkout(
-            purchase_id=purchase_id,
+            purchase_id=purchase.public_id,
             plan=plan.code,
             credits=plan.credits,
             cents=plan.price_cents,
             method=method,
             status='fulfilled',
-            message='Créditos liberados sem cobrança: nenhum meio de pagamento configurado.',
+            message='Credits released without charge: no payment method is configured.',
         )
 
     # -- Polling -------------------------------------------------------------
 
-    def status(self, owner: str, purchase_id: int) -> dict[str, Any]:
+    def status(self, owner: str, public_id: str) -> dict[str, Any]:
         """Where a purchase stands, and grant its credits if it has been paid.
 
         The page polls this while a Pix is open. It is a second way in beside the
@@ -240,7 +316,7 @@ class CheckoutService:
         customer who paid and got nothing, and polling costs one API call every
         few seconds for as long as somebody is actually watching.
         """
-        purchase = self._store.find(purchase_id, owner)
+        purchase = self._store.find_public(public_id, owner)
 
         if purchase is None:
             return {'status': 'unknown'}

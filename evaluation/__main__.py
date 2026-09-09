@@ -16,7 +16,10 @@ from pathlib import Path
 import yaml
 
 from app.application.container import build_services
+from app.application.judge_resume import JudgeResume
+from app.domain.judgement import PASSING_FLOOR
 from app.domain.models import ResumeContent
+from app.infrastructure.llm.factory import build_provider_chain
 
 from .metrics import Score, score_case
 
@@ -47,8 +50,17 @@ def count_pages(pdf: Path) -> int | None:
     return int(found.group(1)) if found else None
 
 
-def run(names: list[str] | None) -> list[Score]:
+def run(names: list[str] | None, *, judging: bool = False) -> list[Score]:
     services = build_services()
+
+    # Built only when asked for. It is the one metric here that spends money,
+    # and an eval that costs a model call per case by default is an eval nobody
+    # runs while iterating.
+    judge = JudgeResume(build_provider_chain(services.settings)) if judging else None
+
+    if judge is not None and not judge.is_available:
+        print('No model is configured to judge with; running the free metrics only.')
+        judge = None
     has_latex = services.compiler.is_available()
     cases = yaml.safe_load(CASES.read_text(encoding='utf-8'))
     scores = []
@@ -68,7 +80,17 @@ def run(names: list[str] | None) -> list[Score]:
                 pdf = services.compiler.compile(services.renderer.render(content, case['language']))
                 pages = count_pages(pdf)
 
-            score = score_case(case, content, seconds=time.time() - started, pages=pages)
+            score = score_case(
+                case,
+                content,
+                seconds=time.time() - started,
+                pages=pages,
+                judgement=(
+                    judge(content=content, job_posting=case['posting'], language=case['language'])
+                    if judge is not None
+                    else None
+                ),
+            )
         except Exception as error:  # noqa: BLE001 - a case that explodes is a case that failed
             score = score_case(
                 case,
@@ -86,14 +108,21 @@ def run(names: list[str] | None) -> list[Score]:
 
 def report(scores: list[Score]) -> None:
     print()
-    print(f"{'case':<22}{'model':<9}{'sec':>5}{'pages':>7}  {'faithful':<10}{'relevant':<9}")
-    print('-' * 66)
+    print(
+        f"{'case':<22}{'model':<9}{'sec':>5}{'pages':>7}  "
+        f"{'faithful':<10}{'relevant':<10}{'judged':<8}"
+    )
+    print('-' * 74)
 
     for score in scores:
         pages = str(score.pages) if score.pages else '—'
+        # An em dash, not a zero: no judge ran, and a zero would read as a
+        # resume that scored nothing.
+        judged = f'{score.judgement.average:.1f}' if score.judgement else '—'
         print(
             f'{score.name:<22}{score.provider:<9}{score.seconds:>5.0f}{pages:>7}  '
-            f"{'yes' if score.is_faithful else 'NO':<10}{'yes' if score.is_relevant else 'NO':<9}"
+            f"{'yes' if score.is_faithful else 'NO':<10}"
+            f"{'yes' if score.is_relevant else 'NO':<10}{judged:<8}"
         )
 
     print()
@@ -116,6 +145,16 @@ def report(scores: list[Score]) -> None:
         if score.pages and score.pages > 2:
             print(f'{score.name}: the PDF came out with {score.pages} pages')
 
+        if score.judgement:
+            # Only the criteria that cost it a pass. Four scores per case buries
+            # the one that is wrong under three that are fine.
+            for entry in score.judgement.scores:
+                if entry.score < PASSING_FLOOR + 1:
+                    print(f'{score.name}: {entry.key} scored {entry.score}/5 — {entry.reason}')
+
+            if score.judgement.summary:
+                print(f'{score.name}: judge ({score.judgement.judge}) — {score.judgement.summary}')
+
     passed = sum(1 for score in scores if score.passed)
     print()
     print(f'{passed}/{len(scores)} passed.')
@@ -124,9 +163,14 @@ def report(scores: list[Score]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(prog='evaluation', description=__doc__)
     parser.add_argument('--case', action='append', help='run only this case (repeatable)')
+    parser.add_argument(
+        '--judge',
+        action='store_true',
+        help='also score each resume with a second model against the rubric (costs tokens)',
+    )
     chosen = parser.parse_args()
 
-    scores = run(chosen.case)
+    scores = run(chosen.case, judging=chosen.judge)
 
     if not scores:
         print('No case by that name.')

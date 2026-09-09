@@ -25,7 +25,8 @@ import logging
 from ..domain.errors import InsufficientCredits
 from ..domain.models import CreditReason
 from ..domain.plans import WELCOME_CREDITS, Plan
-from ..domain.ports import CreditLedger
+from ..domain.ports import CreditLedger, ReferralStore
+from ..domain.referrals import REFERRAL_REWARD_CREDITS
 
 log = logging.getLogger(__name__)
 
@@ -44,8 +45,18 @@ LOCAL_OWNER = 'local'
 class Billing:
     """The credit side of asking for a resume."""
 
-    def __init__(self, ledger: CreditLedger, *, enabled: bool) -> None:
+    def __init__(
+        self,
+        ledger: CreditLedger,
+        referrals: ReferralStore | None = None,
+        *,
+        enabled: bool,
+    ) -> None:
         self._ledger = ledger
+        # Optional, so the paths with no database behind them -- the evaluation
+        # suite, most unit tests -- do not have to carry a referral store to
+        # grant a credit.
+        self._referrals = referrals
         self._enabled = enabled
 
     @property
@@ -64,11 +75,25 @@ class Billing:
         return self._ledger.balance(owner)
 
     def welcome(self, owner: str) -> None:
-        """Give the sign-up credits, once per account."""
-        if not self._enabled or self._ledger.has_been_welcomed(owner):
+        """Give the sign-up credits, once per account. There are none.
+
+        ``WELCOME_CREDITS`` is zero: every account starts empty and buys its
+        first credit. The mechanism is kept rather than deleted because the
+        amount is a product lever -- a promotion, a launch week -- and one
+        constant is a cheaper way to pull it than reinstating the call sites,
+        the once-only guard and the ledger reason.
+
+        The guard is what keeps the ledger honest in the meantime. Granting zero
+        would write a row saying nothing happened, and an extract full of those
+        is an extract nobody reads.
+        """
+        if not self._enabled or WELCOME_CREDITS <= 0:
             return
 
-        self._ledger.grant(owner, WELCOME_CREDITS, CreditReason.WELCOME, 'Créditos de boas-vindas')
+        if self._ledger.has_been_welcomed(owner):
+            return
+
+        self._ledger.grant(owner, WELCOME_CREDITS, CreditReason.WELCOME, 'Welcome credits')
         log.info('Granted %s welcome credits to %s', WELCOME_CREDITS, owner)
 
     def charge(self, owner: str | None, resume_id: int) -> None:
@@ -84,12 +109,6 @@ class Billing:
 
         self._ledger.refund(owner, resume_id, note)
 
-    def can_afford(self, owner: str | None) -> bool:
-        if not self._enabled or owner is None:
-            return True
-
-        return self._ledger.balance(owner) >= CREDITS_PER_RESUME
-
     def require_credit(self, owner: str | None) -> None:
         """Refuse early, before a record exists to be cleaned up."""
         if not self._enabled or owner is None:
@@ -101,15 +120,54 @@ class Billing:
             raise InsufficientCredits(balance=balance, needed=CREDITS_PER_RESUME)
 
     def fulfil(self, owner: str, plan: Plan) -> int:
-        """Put a bought plan's credits in the account.
+        """Put a bought plan's credits in the account, and pay whoever invited them.
 
-        Called after a payment is settled. There is no payment provider wired in
-        yet, so what settles a purchase today is an operator — see the purchase
-        endpoint, which says so plainly rather than pretending.
+        Called after a payment is settled, from four places -- the immediate
+        path, the Pix poll, the hosted-checkout settle and the webhook. That is
+        exactly why the referral reward is *here* and not at those call sites: a
+        fifth one will be added some day, and it will get this for free instead
+        of being the one that forgot.
         """
-        return self._ledger.grant(
+        balance = self._ledger.grant(
             owner, plan.credits, CreditReason.PURCHASE, f'Plano {plan.name}'
         )
+
+        self._reward_referrer(owner)
+
+        return balance
+
+    def _reward_referrer(self, buyer: str) -> None:
+        """Five credits to whoever invited this buyer, on their first purchase.
+
+        Swallows its own failures, and only its own. A referral that cannot be
+        paid must not fail a purchase that already went through: the customer's
+        credits are in the ledger by the time this runs, and raising here would
+        turn a successful payment into an error somebody has to reconcile by
+        hand. It is logged at warning, which is where to look for a reward that
+        did not arrive.
+        """
+        if self._referrals is None:
+            return
+
+        try:
+            # Claiming and granting are two steps and the order matters: the
+            # claim is what makes this idempotent, so it has to be the one that
+            # commits first. Granting first and claiming after would pay twice
+            # for a purchase whose confirmation arrives twice.
+            referrer = self._referrals.claim_reward(buyer)
+
+            if referrer is None:
+                return
+
+            self._ledger.grant(
+                referrer,
+                REFERRAL_REWARD_CREDITS,
+                CreditReason.REFERRAL,
+                'Indicação de amigo',
+            )
+            log.info('Paid %s %s credits for inviting %s', referrer, REFERRAL_REWARD_CREDITS, buyer)
+        except Exception:  # noqa: BLE001 - a reward is never worth a paid-for purchase
+            log.exception('Could not pay the referrer of %s', buyer)
 
     def history(self, owner: str | None, limit: int = 50) -> list:
         if not self._enabled or owner is None:

@@ -68,7 +68,7 @@ class Purchases:
                 credits=plan.credits,
                 balance=balance,
                 status='fulfilled',
-                message='Créditos liberados sem cobrança: nenhum meio de pagamento configurado.',
+                message='Credits released without charge: no payment method is configured.',
             )
 
         try:
@@ -104,7 +104,7 @@ class Purchases:
             balance=self._billing.balance(owner) or 0,
             status='awaiting_payment',
             checkout_url=checkout,
-            message='Abra o checkout para pagar. Os créditos entram assim que o pagamento for confirmado.',
+            message='Open the checkout to pay. The credits arrive once the payment is confirmed.',
         )
 
     def settle(self, order_id: Any) -> bool:

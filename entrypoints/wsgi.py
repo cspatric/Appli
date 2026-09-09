@@ -1,7 +1,7 @@
 """Entry point.
 
-    flask --app wsgi run --debug        # development
-    gunicorn wsgi:app                   # production
+    flask --app entrypoints.wsgi run --debug        # development
+    gunicorn entrypoints.wsgi:app                   # production
 
 One detail matters under gunicorn: the queue is a ThreadPoolExecutor inside the
 process, so a generation happens in the worker that served the POST. The state

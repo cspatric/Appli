@@ -1,13 +1,13 @@
 """Entry point for the Celery worker.
 
-    celery -A celery_worker.app worker --queues generation,compilation --loglevel INFO
+    celery -A entrypoints.celery_worker.app worker --queues generation,compilation --loglevel INFO
 
 One worker serves both queues by default, which is right for a single machine.
 Splitting them is a matter of running two commands with one `--queues` each, and
 is worth doing when model calls start making PDFs wait:
 
-    celery -A celery_worker.app worker -Q generation  --concurrency 2
-    celery -A celery_worker.app worker -Q compilation --concurrency 4
+    celery -A entrypoints.celery_worker.app worker -Q generation  --concurrency 2
+    celery -A entrypoints.celery_worker.app worker -Q compilation --concurrency 4
 
 The worker needs LaTeX installed, because it is the process that compiles.
 """

@@ -10,6 +10,15 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+# Where the callback sends an account it just created. Imported rather than
+# written out, so a change to the route cannot leave this file quietly asserting
+# the old destination.
+from app.domain.models import CreditReason
+from app.presentation.http.auth_routes import ONBOARDING_PATH
+
+#: A syntactically valid id that no row has.
+ABSENT = '00000000-0000-4000-8000-000000000000'
+
 
 def query_of(response) -> dict[str, str]:
     return {key: value[0] for key, value in parse_qs(urlparse(response.headers['Location']).query).items()}
@@ -22,10 +31,20 @@ class TestClosedRoutes:
         # itself. What stays closed is every endpoint that returns data.
         assert secured_client.get('/').status_code == 200
 
-    def test_a_protected_page_still_redirects_rather_than_answering_401(self, secured_app):
-        # There is no such page today -- the SPA replaced them -- but the guard
-        # keeps both behaviours, and a browser should be sent to the sign-in
-        # screen rather than shown a JSON error.
+    def test_the_guard_answers_401_and_does_not_redirect_by_URL_shape(self, secured_app):
+        # It used to redirect anything outside `/api/` to the sign-in screen, on
+        # the reading that a browser is better served by a page than by JSON.
+        # The test that asserted it said so itself: "there is no such page today
+        # -- the SPA replaced them -- but the guard keeps both behaviours."
+        #
+        # A rule with no cases on one side has one wrong answer on the other.
+        # `GET /auth/password` is a JSON endpoint that lives outside `/api/`, so
+        # the guard sent a 302 to a `fetch` that had asked for an object, and it
+        # got the HTML of a login page. Every route wearing this decorator is a
+        # JSON endpoint; the sign-in page checks the session itself.
+        #
+        # If a guarded *page* ever appears it should redirect because it says so,
+        # not because of the prefix it happens to sit under.
         from app.presentation.http.security import login_required
 
         @secured_app.get('/some-page')
@@ -35,11 +54,26 @@ class TestClosedRoutes:
 
         answer = secured_app.test_client().get('/some-page')
 
-        assert answer.status_code == 302
-        assert '/auth/sign-in' in answer.headers['Location']
+        assert answer.status_code == 401
+        assert answer.get_json()['error']
+
+    def test_and_that_is_what_the_json_auth_endpoints_needed(self, secured_client):
+        # The case the prefix rule got wrong, asserted directly.
+        answer = secured_client.get('/auth/password')
+
+        assert answer.status_code == 401
+        assert answer.headers['Content-Type'].startswith('application/json')
 
     @pytest.mark.parametrize('url', [
-        '/api/profile', '/api/resumes', '/api/resumes/1', '/api/resumes/1/state', '/api/resumes/1.pdf',
+        '/api/profile',
+        '/api/resumes',
+        # A well-formed UUID that matches nothing. The point is which answer an
+        # unauthenticated call gets, so the id has to reach the route rather
+        # than being refused by the converter -- `/api/resumes/1` is now a 404
+        # from the router and would test nothing.
+        f'/api/resumes/{ABSENT}',
+        f'/api/resumes/{ABSENT}/state',
+        f'/api/resumes/{ABSENT}.pdf',
     ])
     def test_the_api_answers_401_rather_than_redirecting(self, secured_client, url):
         # A client reading JSON should get JSON, not the HTML of a login page.
@@ -100,7 +134,11 @@ class TestCallback:
         code = identity_provider.authorize(query)
         url = f"/auth/callback/fake?code={code}&state={query['state']}"
 
-        assert secured_client.get(url).headers['Location'] == '/'
+        # The first arrival creates the account, so it lands on the opening
+        # questions rather than on the target -- a first sign-in through a
+        # provider is a sign-up. The replay is what this test is about, and it
+        # is refused.
+        assert secured_client.get(url).headers['Location'] == ONBOARDING_PATH
         assert 'error=' in secured_client.get(url).headers['Location']
 
     def test_a_state_this_server_never_issued_is_refused(self, secured_client):
@@ -128,7 +166,7 @@ class TestCallback:
     def test_a_declined_consent_is_not_reported_as_broken(self, secured_client):
         answer = secured_client.get('/auth/callback/fake?error=access_denied')
 
-        assert 'cancelled' in answer.headers['Location']
+        assert 'cancelada' in answer.headers['Location']
 
     def test_the_open_redirect_is_closed(self, secured_client):
         # A sign-in that lands wherever the query string says is a laundering
@@ -185,7 +223,9 @@ class TestAllowList:
         object.__setattr__(secured_settings, 'allowed_emails', ('person@example.com',))
         client = create_app(secured_settings).test_client()
 
-        assert sign_in(client).headers['Location'] == '/'
+        # A listed address gets in. Where it lands says which it was: this
+        # account did not exist before, so the opening questions come first.
+        assert sign_in(client).headers['Location'] == ONBOARDING_PATH
 
 
 class TestSessionLifecycle:
@@ -216,6 +256,25 @@ class TestOwnership:
         services.queue._use_case._selector = selector
 
         sign_in(secured_client, subject='sub-mine', email='person@example.com')
+
+        # A generation costs a credit, and an account no longer arrives with
+        # any: `WELCOME_CREDITS` is zero, deliberately, so the first one is
+        # bought. This test is about who owns a resume, not about how it was
+        # paid for, so it pays.
+        mine_owner = secured_app.extensions['resume_services'].accounts._users.find_by_email(  # noqa: SLF001
+            'person@example.com'
+        )
+        secured_app.extensions['resume_services'].billing._ledger.grant(  # noqa: SLF001
+            mine_owner.id, 1, CreditReason.ADJUSTMENT, 'Crédito para o teste'
+        )
+
+        # And something to build from: generating is refused outright on an
+        # empty profile, before the credit moves — see `domain/readiness.py`.
+        # This test is about who owns a resume, so it gives the account a line.
+        post(secured_client, '/api/profile/skills', method='PUT', json={
+            'skills': [{'label': 'Backend', 'technologies': 'Python'}],
+        })
+
         mine = post(secured_client, '/api/resumes', json={'job_posting': POSTING}).get_json()['id']
 
         other = secured_app.test_client()

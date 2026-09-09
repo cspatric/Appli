@@ -28,7 +28,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
-from .schema import SCHEMA
+from .migrate import ensure_current
 
 log = logging.getLogger(__name__)
 
@@ -68,18 +68,21 @@ class Database:
     def dsn(self) -> str:
         return self._dsn
 
-    def start(self) -> None:
-        """Open the pool and make sure the schema is there.
+    def start(self, *, migrate_on_boot: bool = True) -> None:
+        """Open the pool and make sure the schema is current.
 
         Called once, from the composition root. Failing here rather than on the
         first request is deliberate: a server that answers 500 to everything
         because it never had a database is harder to diagnose than one that did
         not start.
+
+        This used to execute one idempotent SQL file. It runs the migrations
+        now, which is the same promise kept a harder way: the file could add a
+        table but never change one, and a column that needed changing had to be
+        added beside the old one and the old one left behind.
         """
         self._pool.open(wait=True, timeout=STARTUP_TIMEOUT)
-
-        with self.connect() as connection:
-            connection.execute(SCHEMA)
+        ensure_current(self._dsn, migrate_on_boot=migrate_on_boot)
 
     def close(self) -> None:
         self._pool.close()

@@ -1,0 +1,21 @@
+Schema changes live here, one file per change, applied in order.
+
+    .venv/bin/alembic revision -m "what it does"    # then write the SQL by hand
+    .venv/bin/alembic upgrade head                  # apply it
+    .venv/bin/alembic downgrade -1                  # take it back
+    .venv/bin/alembic current                       # where this database is
+    .venv/bin/alembic history                       # what exists
+
+There is no autogenerate. The stores are hand-written SQL over psycopg with no
+ORM models, so there is no metadata for Alembic to diff a database against --
+asked to autogenerate, it would confidently propose dropping every table. Write
+the `op.execute` yourself and write the `downgrade` too.
+
+`0001_baseline` is a frozen snapshot of the schema on the day this was
+introduced. Never edit it. It is idempotent, so an installation that predates
+Alembic upgrades cleanly without an `alembic stamp` step.
+
+The application runs `upgrade head` itself on boot, under an advisory lock, so a
+laptop and a compose stack need no separate step. Set MIGRATE_ON_BOOT=false
+where migrations are a deploy stage; the application then refuses to start
+against a database that is behind rather than failing one query at a time.

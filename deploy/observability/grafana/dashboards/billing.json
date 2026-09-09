@@ -1,7 +1,7 @@
 {
   "uid": "appli-billing",
   "title": "Appli \u2014 Billing & profit",
-  "description": "What the models cost, what the plans earned, and the difference. Reads Postgres rather than Prometheus: a bill has to be exact and has to group by account, and a sampling time-series database can do neither.",
+  "description": "Revenue, model cost and what is left, all of it in US dollars. The models are billed in dollars and the customer is charged in reais, so one of the two has to be converted whichever way round this is read; the rate is in `billing_config` and the last panel shows it. Everything here is SQL against Postgres and is exact \u2014 the Prometheus dashboard is the sampled, operational half.",
   "tags": [
     "appli",
     "billing"
@@ -52,14 +52,14 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT COALESCE(SUM(cents), 0) / 100.0 AS \"Revenue BRL\"\nFROM purchases\nWHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()",
+          "rawSql": "SELECT COALESCE(SUM(cents), 0) / 100.0 / (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"Revenue USD\"\nFROM purchases\nWHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()",
           "refId": "A"
         }
       ],
       "description": "Settled purchases only. A purchase awaiting payment is not money, and counting it would make the margin look best exactly when nobody has paid.",
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyBRL",
+          "unit": "currencyUSD",
           "custom": {}
         },
         "overrides": []
@@ -100,14 +100,14 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT COALESCE(SUM(usd), 0) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"Cost BRL\"\nFROM model_call_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo()",
+          "rawSql": "SELECT COALESCE(SUM(usd), 0) AS \"Cost USD\"\nFROM model_call_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo()",
           "refId": "A"
         }
       ],
       "description": "Computed from stored token counts against the rates in model_prices. Nothing stores money, so correcting a rate recomputes every figure on this dashboard.",
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyBRL",
+          "unit": "currencyUSD",
           "custom": {}
         },
         "overrides": []
@@ -148,14 +148,14 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  COALESCE((SELECT SUM(cents) / 100.0 FROM purchases\n            WHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()), 0)\n  - COALESCE((SELECT SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') FROM model_call_costs\n              WHERE created_at BETWEEN $__timeFrom() AND $__timeTo()), 0) AS \"Profit BRL\" ",
+          "rawSql": "SELECT\n  COALESCE((SELECT SUM(cents) / 100.0 / (SELECT value FROM billing_config WHERE key = 'usd_brl') FROM purchases\n            WHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()), 0)\n  - COALESCE((SELECT SUM(usd) FROM model_call_costs\n              WHERE created_at BETWEEN $__timeFrom() AND $__timeTo()), 0) AS \"Profit USD\" ",
           "refId": "A"
         }
       ],
       "description": "Revenue minus what the models charged. It excludes Postgres, RabbitMQ, Pinecone and the machine this runs on, none of which are per-generation costs \u2014 so it is gross margin on the variable cost, not net profit.",
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyBRL",
+          "unit": "currencyUSD",
           "custom": {}
         },
         "overrides": []
@@ -196,7 +196,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH r AS (SELECT COALESCE(SUM(cents) / 100.0, 0) AS brl FROM purchases\n                    WHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()),\n     c AS (SELECT COALESCE(SUM(usd), 0) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS brl FROM model_call_costs\n           WHERE created_at BETWEEN $__timeFrom() AND $__timeTo())\nSELECT CASE WHEN r.brl > 0 THEN (r.brl - c.brl) / r.brl END AS \"Margin\"\nFROM r CROSS JOIN c",
+          "rawSql": "WITH r AS (SELECT COALESCE(SUM(cents) / 100.0, 0) / (SELECT value FROM billing_config WHERE key = 'usd_brl') AS usd FROM purchases\n                    WHERE status = 'paid' AND settled_at BETWEEN $__timeFrom() AND $__timeTo()),\n     c AS (SELECT COALESCE(SUM(usd), 0) AS usd FROM model_call_costs\n           WHERE created_at BETWEEN $__timeFrom() AND $__timeTo())\nSELECT CASE WHEN r.usd > 0 THEN (r.usd - c.usd) / r.usd END AS \"Margin\"\nFROM r CROSS JOIN c",
           "refId": "A"
         }
       ],
@@ -261,14 +261,14 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT COALESCE(AVG(usd), 0) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"BRL / resume\"\nFROM resume_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo() AND calls > 0",
+          "rawSql": "SELECT COALESCE(AVG(usd), 0) AS \"USD / resume\"\nFROM resume_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo() AND calls > 0",
           "refId": "A"
         }
       ],
       "description": "The number the plan prices were built on. COST_PER_RESUME_CENTS in app/domain/plans.py is the assumption; this is the measurement, and if they disagree the catalogue is wrong.",
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyBRL",
+          "unit": "currencyUSD",
           "custom": {}
         },
         "overrides": []
@@ -322,7 +322,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT model AS metric, SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS value\nFROM model_call_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo()\nGROUP BY model\nHAVING SUM(usd) > 0\nORDER BY value DESC",
+          "rawSql": "SELECT model AS metric, SUM(usd) AS value\nFROM model_call_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo()\nGROUP BY model\nHAVING SUM(usd) > 0\nORDER BY value DESC",
           "refId": "A"
         }
       ],
@@ -330,7 +330,7 @@
       "fieldConfig": {
         "defaults": {
           "custom": {},
-          "unit": "currencyBRL"
+          "unit": "currencyUSD"
         },
         "overrides": []
       },
@@ -374,14 +374,14 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT\n  $__timeGroupAlias(created_at, $__interval),\n  model AS metric,\n  SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"BRL\"\nFROM model_call_costs\nWHERE $__timeFilter(created_at)\nGROUP BY 1, 2\nORDER BY 1",
+          "rawSql": "SELECT\n  $__timeGroupAlias(created_at, $__interval),\n  model AS metric,\n  SUM(usd) AS \"USD\"\nFROM model_call_costs\nWHERE $__timeFilter(created_at)\nGROUP BY 1, 2\nORDER BY 1",
           "refId": "A"
         }
       ],
       "description": "",
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyBRL",
+          "unit": "currencyUSD",
           "custom": {
             "fillOpacity": 25,
             "showPoints": "never",
@@ -425,7 +425,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  c.model                              AS \"Model\",\n  c.provider                           AS \"Provider\",\n  c.purpose                            AS \"Purpose\",\n  COUNT(*)                             AS \"Calls\",\n  SUM(c.input_tokens)                  AS \"Input tokens\",\n  SUM(c.output_tokens)                 AS \"Output tokens\",\n  ROUND(AVG(c.latency_ms))             AS \"Avg ms\",\n  p.input_usd_per_million              AS \"$/1M in\",\n  p.output_usd_per_million             AS \"$/1M out\",\n  SUM(c.usd)                           AS \"USD\",\n  SUM(c.usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl')                  AS \"BRL\"\nFROM model_call_costs c\nLEFT JOIN model_prices p ON p.model = c.model\nWHERE c.created_at BETWEEN $__timeFrom() AND $__timeTo()\nGROUP BY c.model, c.provider, c.purpose, p.input_usd_per_million, p.output_usd_per_million\nORDER BY SUM(c.usd) DESC NULLS LAST",
+          "rawSql": "SELECT\n  c.model                              AS \"Model\",\n  c.provider                           AS \"Provider\",\n  c.purpose                            AS \"Purpose\",\n  COUNT(*)                             AS \"Calls\",\n  SUM(c.input_tokens)                  AS \"Input tokens\",\n  SUM(c.output_tokens)                 AS \"Output tokens\",\n  ROUND(AVG(c.latency_ms))             AS \"Avg ms\",\n  p.input_usd_per_million              AS \"$/1M in\",\n  p.output_usd_per_million             AS \"$/1M out\",\n  SUM(c.usd)                           AS \"USD\",\n  SUM(c.usd)                  AS \"USD\"\nFROM model_call_costs c\nLEFT JOIN model_prices p ON p.model = c.model\nWHERE c.created_at BETWEEN $__timeFrom() AND $__timeTo()\nGROUP BY c.model, c.provider, c.purpose, p.input_usd_per_million, p.output_usd_per_million\nORDER BY SUM(c.usd) DESC NULLS LAST",
           "refId": "A"
         }
       ],
@@ -445,7 +445,7 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "currencyBRL"
+                "value": "currencyUSD"
               }
             ]
           },
@@ -520,7 +520,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  owner        AS \"Account\",\n  resumes      AS \"Resumes\",\n  purchases    AS \"Purchases\",\n  model_calls  AS \"Model calls\",\n  revenue_brl  AS \"Revenue\",\n  cost_brl     AS \"Cost\",\n  profit_brl   AS \"Profit\",\n  margin       AS \"Margin\"\nFROM owner_economics\nORDER BY profit_brl DESC NULLS LAST",
+          "rawSql": "SELECT\n  owner                     AS \"Account\",\n  resumes                   AS \"Resumes\",\n  purchases                 AS \"Purchases\",\n  model_calls               AS \"Model calls\",\n  -- The view computes in reais because that is the currency the customer is\n  -- charged in. Converted here rather than in the view: the view is in a\n  -- migration that has already run everywhere, and a dashboard is the cheaper\n  -- thing to change.\n  revenue_brl / (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"Revenue\",\n  cost_brl / (SELECT value FROM billing_config WHERE key = 'usd_brl')    AS \"Cost\",\n  profit_brl / (SELECT value FROM billing_config WHERE key = 'usd_brl')  AS \"Profit\",\n  margin                    AS \"Margin\"\nFROM owner_economics\nORDER BY profit_brl DESC NULLS LAST",
           "refId": "A"
         }
       ],
@@ -540,7 +540,7 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "currencyBRL"
+                "value": "currencyUSD"
               }
             ]
           },
@@ -653,14 +653,14 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT\n  $__timeGroupAlias(created_at, $__interval),\n  COALESCE(owner, 'anonymous') AS metric,\n  SUM(usd) * (SELECT value FROM billing_config WHERE key = 'usd_brl') AS \"BRL\"\nFROM model_call_costs\nWHERE $__timeFilter(created_at)\nGROUP BY 1, 2\nORDER BY 1",
+          "rawSql": "SELECT\n  $__timeGroupAlias(created_at, $__interval),\n  COALESCE(owner, 'anonymous') AS metric,\n  SUM(usd) AS \"USD\"\nFROM model_call_costs\nWHERE $__timeFilter(created_at)\nGROUP BY 1, 2\nORDER BY 1",
           "refId": "A"
         }
       ],
       "description": "'anonymous' is an open instance with no sign-in, where every generation belongs to the one local account.",
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyBRL",
+          "unit": "currencyUSD",
           "custom": {
             "fillOpacity": 25,
             "showPoints": "never",
@@ -704,7 +704,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  resume_id                AS \"Resume\",\n  owner                    AS \"Account\",\n  title                    AS \"Title\",\n  status                   AS \"Status\",\n  attempts                 AS \"Graph attempts\",\n  input_tokens             AS \"Input\",\n  output_tokens            AS \"Output\",\n  usd * (SELECT value FROM billing_config WHERE key = 'usd_brl')             AS \"Cost\"\nFROM resume_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo() AND calls > 0\nORDER BY usd DESC\nLIMIT 25",
+          "rawSql": "SELECT\n  resume_id                AS \"Resume\",\n  owner                    AS \"Account\",\n  title                    AS \"Title\",\n  status                   AS \"Status\",\n  attempts                 AS \"Graph attempts\",\n  input_tokens             AS \"Input\",\n  output_tokens            AS \"Output\",\n  usd             AS \"Cost\"\nFROM resume_costs\nWHERE created_at BETWEEN $__timeFrom() AND $__timeTo() AND calls > 0\nORDER BY usd DESC\nLIMIT 25",
           "refId": "A"
         }
       ],
@@ -724,7 +724,7 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "currencyBRL"
+                "value": "currencyUSD"
               }
             ]
           }

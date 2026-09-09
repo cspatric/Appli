@@ -10,9 +10,20 @@ global:
   external_labels:
     application: appli
 
+# `/metrics` is not public. Without a token it answers loopback only, and a
+# scrape from a container arrives on the Docker bridge -- which is not loopback,
+# so both jobs below would get a 404 while the same URL works in the browser.
+# The token is read from a file rather than written here: this config is
+# versioned and that value is a secret. Generate one, put it in `.env` as
+# METRICS_TOKEN, and write the same value to
+# `deploy/observability/metrics-token`, which is gitignored and mounted in.
+
 scrape_configs:
   - job_name: appli-api
     metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/metrics-token
     static_configs:
       - targets: ['api:5000']
         labels:
@@ -23,8 +34,16 @@ scrape_configs:
   # compose stack behind it. A scrape failure here is normal and expected
   # whenever that server is not running, which is why it is a separate job --
   # `up{job="appli-dev"} == 0` must not look like the deployed API being down.
+  #
+  # It has to be started with `--host 0.0.0.0`. Flask binds `127.0.0.1` by
+  # default and this scrape arrives on the Docker bridge, so the default
+  # binding refuses it -- and the symptom is an empty dashboard next to an
+  # application that works fine in the browser.
   - job_name: appli-dev
     metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/metrics-token
     static_configs:
       - targets: ['host.docker.internal:5000']
         labels:

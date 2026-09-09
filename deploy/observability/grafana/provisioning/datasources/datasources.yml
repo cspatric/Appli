@@ -1,0 +1,94 @@
+# Four datasources, and the split between them is the whole design.
+#
+#   Prometheus  the shape of the traffic: rates, errors, latency percentiles
+#   Loki        what the server said, line by line, with the request attached
+#   Tempo       one request, span by span
+#   Postgres    the bill, exactly, grouped by whatever you like
+#
+# The three operational ones are wired to each other by `request_id` and
+# `trace_id`, which is the point of putting both in every log line: a slow
+# endpoint on a Prometheus panel leads to a trace, the trace leads to its logs,
+# and a log line leads back to its trace.
+#
+# The bill is not in Prometheus on purpose. Prometheus samples and its labels
+# have a cardinality budget, so a series per customer is both lossy and a way to
+# kill it. See app/infrastructure/telemetry/metrics.py for the argument.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      httpMethod: POST
+      # Links a latency spike straight to a trace of one slow request. It is
+      # the single most useful thing in this file: the panel says p99 is 40
+      # seconds, and this turns that point into the request that took 40.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
+
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      # Turns the `trace_id` in a log line into a link to the trace. This is the
+      # jump that makes the two worth having together: the log says what the
+      # code thought it was doing, the trace says where the time went.
+      derivedFields:
+        - name: TraceID
+          matcherType: label
+          matcherRegex: trace_id
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      tracesToMetrics:
+        datasourceUid: prometheus
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+      # And back the other way: from a span to the lines written while it was
+      # open. Matched on `trace_id`, which every log line carries.
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: '-2m'
+        spanEndTimeShift: '2m'
+        filterByTraceID: true
+        customQuery: true
+        query: '{job=~"containers|dev"} | json | trace_id = "$${__span.traceId}"'
+
+  - name: Postgres
+    type: grafana-postgresql-datasource
+    uid: postgres
+    access: proxy
+    url: postgres:5432
+    # Plain `${VAR}`, with no `:-default`. Grafana interpolates provisioning
+    # files itself and its syntax has no defaults -- `${POSTGRES_USER:-resume}`
+    # looks up a variable named `POSTGRES_USER:-resume`, finds nothing, and the
+    # datasource comes up with an empty user. The defaults live in
+    # docker-compose.yml, which does understand that form and always passes
+    # these three in.
+    user: ${POSTGRES_USER}
+    database: ${POSTGRES_DB}
+    secureJsonData:
+      password: ${POSTGRES_PASSWORD}
+    jsonData:
+      sslmode: disable
+      postgresVersion: 1800
+      # Read-only is not enforceable from here -- it is a Grafana hint, not a
+      # permission -- so the honest control is a database role. A deployment
+      # that matters should point this at a user with SELECT and nothing else.
+      timescaledb: false

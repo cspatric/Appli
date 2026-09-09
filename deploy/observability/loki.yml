@@ -1,0 +1,61 @@
+# Loki, single binary, filesystem storage.
+#
+# Sized for a laptop and a single-host deployment, which is what this stack is.
+# There is no clustering, no object store and no compactor tuning here on
+# purpose: every one of those is a decision that belongs to whoever is running
+# this at a scale that needs them, and a half-configured cluster is worse than a
+# single binary that works.
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  # Quiet by default. Loki's own logs at `info` are a steady stream about
+  # flushing chunks, and they would be the noisiest thing in a stack whose
+  # point is to make the application's logs readable.
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # A development laptop replays old files and a container restart re-reads a
+  # log from the beginning; both arrive out of order or older than Loki's
+  # default window, and both are refused with a 400 that reads like a broken
+  # shipper. A week either way is the difference between a log store that
+  # accepts what it is given and one that argues with it.
+  reject_old_samples: false
+  allow_structured_metadata: true
+  volume_enabled: true
+  # Two weeks, matched to Prometheus's fifteen days. Logs kept much longer than
+  # the metrics beside them mean a question you can half-answer, which is worse
+  # than one you cannot answer at all.
+  retention_period: 336h
+
+compactor:
+  working_directory: /loki/compactor
+  delete_request_store: filesystem
+  retention_enabled: true
+
+analytics:
+  reporting_enabled: false

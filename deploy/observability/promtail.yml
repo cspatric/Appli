@@ -1,0 +1,90 @@
+# What ships the logs into Loki.
+#
+# Two sources, because this application runs two ways and both are worth seeing
+# in the same place:
+#
+#   the containers   everything in the compose stack, found through the Docker
+#                    socket rather than listed by name -- a service added to
+#                    docker-compose.yml shows up here without this file being
+#                    touched.
+#   the dev server   `flask run` on the host, which writes to a terminal nobody
+#                    is reading. Point `LOG_FILE` at the mounted directory and
+#                    its lines land beside the deployed ones.
+#
+# The application writes JSON, so the pipeline parses it and promotes a handful
+# of fields to labels. Only a handful: Loki indexes labels and greps the rest,
+# and a label per request id would make one stream per request -- the classic
+# way to bring a Loki down. `level`, `event` and `endpoint` are bounded sets and
+# are what a query filters on first; `request_id`, `owner` and `trace_id` stay
+# in the line, where a grep finds them.
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+  log_level: warn
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: containers
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 15s
+    relabel_configs:
+      # `/appli-api-1` -> `appli-api-1`. Docker reports the name with a leading
+      # slash and a label with one in it reads like a path.
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(.*)'
+        target_label: container
+      - source_labels: ['__meta_docker_container_log_stream']
+        target_label: stream
+      - target_label: job
+        replacement: containers
+    pipeline_stages:
+      # Docker's own JSON envelope is unwrapped by the discovery, so what
+      # arrives here is the line the process printed. Ours is JSON; Postgres and
+      # RabbitMQ print sentences, and `json` on a line that is not JSON leaves
+      # it alone rather than dropping it.
+      - json:
+          expressions:
+            level: level
+            event: event
+            endpoint: endpoint
+            timestamp: timestamp
+      - labels:
+          level:
+          event:
+          endpoint:
+      - timestamp:
+          source: timestamp
+          format: RFC3339Nano
+          # A line with no parsable timestamp keeps the time it was read, which
+          # is close enough and infinitely better than being dropped.
+          action_on_failure: skip
+
+  - job_name: dev
+    static_configs:
+      - targets: ['localhost']
+        labels:
+          job: dev
+          container: appli-dev
+          __path__: /var/log/appli/*.log
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            event: event
+            endpoint: endpoint
+            timestamp: timestamp
+      - labels:
+          level:
+          event:
+          endpoint:
+      - timestamp:
+          source: timestamp
+          format: RFC3339Nano
+          action_on_failure: skip

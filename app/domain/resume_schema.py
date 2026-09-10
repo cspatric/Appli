@@ -270,6 +270,59 @@ def resume_schema() -> dict[str, Any]:
                     'required': ['area', 'required', 'covered'],
                 },
             },
+            'odds': {
+                'type': 'integer',
+                'description': (
+                    'The chance this candidate is called for an interview off THIS '
+                    'resume for THIS posting, 0 to 100. Not the same judgement as '
+                    '`match_score`: that one asks how well the page answers the advert, '
+                    'this one asks what happens when it lands on a pile with everybody '
+                    "else's. Weigh the must-haves that are missing, the seniority "
+                    'distance, and how many people plausibly clear the bar for a posting '
+                    'like this one. Be honest rather than kind: a perfect answer to a '
+                    'posting that names two certifications the candidate does not hold '
+                    'is not 90. Most real applications sit between 15 and 70.'
+                ),
+                'minimum': 0,
+                'maximum': 100,
+            },
+            'tips': {
+                'type': 'array',
+                'description': (
+                    'Between four and six short questions this candidate would actually '
+                    'ask before sending this application, each answered. They are printed '
+                    'above the page as a two-column FAQ. Written for this person and this '
+                    'posting: what to say in the message that goes with it, which gap to '
+                    'address first and how, what to expect in a first interview for this '
+                    'role, whether to apply at all given what is missing. Nothing generic '
+                    '- "should I tailor my resume?" is a question no reader of this page '
+                    'needs answered.'
+                ),
+                'minItems': 4,
+                'maxItems': 6,
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'question': {
+                            'type': 'string',
+                            'description': (
+                                'The question, as the candidate would ask it, at most '
+                                'seventy characters. It is a heading in a narrow column.'
+                            ),
+                            'maxLength': 90,
+                        },
+                        'answer': {
+                            'type': 'string',
+                            'description': (
+                                'Two or three sentences answering it, naming something '
+                                'concrete from the profile or the posting. Advice that '
+                                'would fit any other candidate is not an answer.'
+                            ),
+                        },
+                    },
+                    'required': ['question', 'answer'],
+                },
+            },
             'annotations': {
                 'type': 'array',
                 'description': (
@@ -340,6 +393,11 @@ def resume_schema() -> dict[str, Any]:
             'strengths',
             'match_score',
             'match_summary',
+            # Both are printed above the page rather than under it, so a
+            # missing one is a hole at the top of the screen rather than a
+            # section that quietly does not appear.
+            'odds',
+            'tips',
         ],
     }
 

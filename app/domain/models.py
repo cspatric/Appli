@@ -154,6 +154,10 @@ class CreditReason(str, Enum):  # noqa: UP042 - str-valued, it crosses into Post
     REFUND = 'refund'
     #: Somebody this account invited made their first purchase.
     REFERRAL = 'referral'
+    #: One month of a plan that delivers over a year. Its own reason rather than
+    #: another `purchase`: nothing was bought in month seven, and an extract that
+    #: says otherwise is an extract somebody will query.
+    INSTALMENT = 'instalment'
     ADJUSTMENT = 'adjustment'
 
 
@@ -210,6 +214,49 @@ class ProfileMaterial:
             'certificates': [*self.certificates, *self.courses],
             'projects': self.projects,
         }
+
+
+#: Two columns of three: more than six and the block under the headline is
+#: taller than the résumé it is introducing.
+MAX_TIPS = 6
+
+
+def _odds(raw: Any) -> int:
+    """The chance of being called, 0 to 100, or 0 when the model did not say.
+
+    Clamped rather than trusted, like every other number that reaches a page:
+    a model that answers 950 would otherwise print "950% chance" over somebody's
+    résumé.
+    """
+    try:
+        return max(0, min(100, int(raw)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _tips(raw: Any) -> list[dict[str, str]]:
+    """The question-and-answer pairs, dropping half-written ones.
+
+    Both halves or neither: a question with no answer is worse than one fewer
+    card, because the reader is left looking at a heading waiting for the rest
+    of it to load.
+    """
+    if not isinstance(raw, list):
+        return []
+
+    found: list[dict[str, str]] = []
+
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+
+        question = str(item.get('question') or '').strip()
+        answer = str(item.get('answer') or '').strip()
+
+        if question and answer:
+            found.append({'question': question, 'answer': answer})
+
+    return found[:MAX_TIPS]
 
 
 #: Four is the fewest a radar reads as a shape; six is where the captions around
@@ -332,6 +379,13 @@ class ResumeContent:
     #: ``{area, required, covered}`` per area, four to six of them, drawn as a
     #: radar under the finished page.
     coverage: list[dict[str, Any]] = field(default_factory=list)
+    #: The model's estimate, 0 to 100, of being called for an interview off this
+    #: page. A different question from ``match_score`` — see the schema — and
+    #: printed above the résumé as the first thing anybody reads.
+    odds: int = 0
+    #: ``{question, answer}``: what this person would ask before sending this
+    #: application, answered. Drawn as a two-column FAQ over the page.
+    tips: list[dict[str, str]] = field(default_factory=list)
 
     provider: str = ''
     findings: list[FidelityFinding] = field(default_factory=list)
@@ -357,6 +411,8 @@ class ResumeContent:
             ][:4],
             gaps=_gaps_of(payload.get('gaps')),
             coverage=_coverage(payload.get('coverage')),
+            odds=_odds(payload.get('odds')),
+            tips=_tips(payload.get('tips')),
             annotations=[
                 {
                     'section': str(note.get('section') or '').strip().lower(),
@@ -394,6 +450,8 @@ class ResumeContent:
             'strengths': self.strengths,
             'gaps': self.gaps,
             'coverage': self.coverage,
+            'odds': self.odds,
+            'tips': self.tips,
             'provider': self.provider,
             'findings': [finding.as_dict() for finding in self.findings],
         }

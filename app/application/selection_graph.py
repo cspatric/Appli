@@ -526,8 +526,8 @@ the way the posting spells them. That list is how the page shows somebody why a
 section is there, and it is the honest test of the rule above: if you cannot name
 the posting's words that a section answers, it probably should not be in.
 
-THEN JUDGE THE FIT, which is the other half of what you are being asked for and
-is read beside the finished page rather than printed on it:
+THEN JUDGE THE FIT AND ADVISE, which is the other half of what you are being
+asked for and is read around the finished page rather than printed on it:
 
 7. `match_score` out of ten and one sentence saying why, against the material
    above and not against an ideal candidate.
@@ -542,7 +542,17 @@ is read beside the finished page rather than printed on it:
    connect it to something the candidate already has, by name.
 10. `coverage`: four to six areas this posting is really about, each scored for
     how hard the posting leans on it and how much the material shows of it.
+11. `odds`: the chance out of a hundred that this application is called for an
+    interview. Not `match_score` in percent — that one is about the page, this
+    one is about the pile it lands on: the must-haves that are missing, the
+    seniority distance, and how many people clear the bar for a posting like
+    this. Say the honest number, including when it is low.
+12. `tips`: four to six questions this person would actually ask before sending
+    this application, each answered in two or three sentences that name
+    something from the material or the posting. What to write in the message
+    that goes with it, which gap to close first, what a first interview for
+    this role will probe. Nothing that would fit any other candidate.
 
-Steps 7 to 10 are about the candidate, not about the page. They never change
+Steps 7 to 12 are about the candidate, not about the page. They never change
 what goes into the resume, and nothing in them may add a fact to it.
 """

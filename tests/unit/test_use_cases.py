@@ -405,5 +405,68 @@ class TestTheJudgementSurvivesBeingStored:
 
         source = inspect.getsource(selection_graph)
 
-        for asked in ('match_score', 'strengths', '`gaps`', 'coverage'):
+        for asked in ('match_score', 'strengths', '`gaps`', 'coverage', '`odds`', '`tips`'):
             assert asked in source, f'the prompt never mentions {asked}'
+
+
+class TestWhatIsPrintedOverThePage:
+    """The two answers that are read before the résumé itself.
+
+    `odds` is a number over somebody's application and `tips` is the advice
+    under it, so both are parsed defensively: a model that answers 950, or a
+    question with no answer, must not reach the page.
+    """
+
+    def test_the_chance_is_clamped_to_something_that_can_be_printed(self):
+        from app.domain.models import ResumeContent
+
+        assert ResumeContent.from_model_output({'odds': 950}).odds == 100
+        assert ResumeContent.from_model_output({'odds': -4}).odds == 0
+        # Not a number at all: the page says nothing rather than "NaN%".
+        assert ResumeContent.from_model_output({'odds': 'high'}).odds == 0
+        assert ResumeContent.from_model_output({'odds': 63}).odds == 63
+
+    def test_a_question_with_no_answer_is_not_a_card(self):
+        # A heading with nothing under it reads as a card that failed to load,
+        # which is worse than one fewer card.
+        from app.domain.models import ResumeContent
+
+        content = ResumeContent.from_model_output({
+            'tips': [
+                {'question': 'What do I write in the message?', 'answer': 'Lead with the Celery work.'},
+                {'question': 'And this one?', 'answer': '   '},
+                {'answer': 'An answer to nothing.'},
+            ],
+        })
+
+        assert content.tips == [
+            {'question': 'What do I write in the message?', 'answer': 'Lead with the Celery work.'},
+        ]
+
+    def test_no_more_than_the_six_the_page_has_room_for(self):
+        from app.domain.models import ResumeContent
+
+        many = [{'question': f'Q{index}?', 'answer': 'A.'} for index in range(12)]
+
+        assert len(ResumeContent.from_model_output({'tips': many}).tips) == 6
+
+    def test_both_survive_the_trip_to_the_database_and_back(self):
+        # The bug this class of test exists for: `as_dict` is the one path to
+        # storage, and a field left off it is answered by the model, parsed,
+        # and then thrown away.
+        from app.domain.models import ResumeContent
+
+        content = ResumeContent.from_model_output({
+            'odds': 42,
+            'tips': [{'question': 'Worth applying?', 'answer': 'Yes, with the gap named.'}],
+        })
+
+        again = ResumeContent.from_dict(content.as_dict())
+
+        assert again.odds == 42
+        assert again.tips == [{'question': 'Worth applying?', 'answer': 'Yes, with the gap named.'}]
+
+    def test_the_schema_asks_for_both_rather_than_hoping(self):
+        from app.domain.resume_schema import resume_schema
+
+        assert {'odds', 'tips'} <= set(resume_schema()['required'])

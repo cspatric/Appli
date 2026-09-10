@@ -159,8 +159,34 @@ class Settings:
     #: callable for these families: using ``anthropic.claude-haiku-4-5`` instead
     #: of ``us.anthropic.claude-haiku-4-5`` answers "not available for this
     #: account", which looks like a permission problem and is not one.
+    #: The model that writes the resume.
+    #:
+    #: Sonnet 5 rather than Haiku 4.5, and the reason is a bug report: a profile
+    #: naming Terraform among the fifty-odd technologies of one project came
+    #: back with "lacks explicit work with Terraform" in its gaps. The word was
+    #: in the prompt. Finding one item in a long list while also weighing a
+    #: whole posting against a whole profile is the kind of work a bigger model
+    #: is reliably better at, and this is the one call where it matters -- it
+    #: runs once per generation, on a credit somebody paid for.
+    #:
+    #: Twice the price per token (Sonnet 5 is $2/$10 per million against Haiku's
+    #: $1/$5) on the call that already costs the most, and cheaper than Sonnet
+    #: 4.6 before it. The cheap questions do not follow it -- see
+    #: `bedrock_claude_gate_model`.
     bedrock_claude_model: str = field(
-        default_factory=lambda: _text('BEDROCK_CLAUDE_MODEL', 'us.anthropic.claude-haiku-4-5-20251001-v1:0')
+        default_factory=lambda: _text('BEDROCK_CLAUDE_MODEL', 'us.anthropic.claude-sonnet-5')
+    )
+
+    #: The same provider, for the questions that are not the resume.
+    #:
+    #: Its own setting because one name used to serve both chains, so making the
+    #: generation smarter would have quietly bought the better model for "is
+    #: this page a job advert" as well -- a yes/no that runs on every keystroke
+    #: of a pasted link, where Claude is only the last fallback anyway.
+    bedrock_claude_gate_model: str = field(
+        default_factory=lambda: _text(
+            'BEDROCK_CLAUDE_GATE_MODEL', 'us.anthropic.claude-haiku-4-5-20251001-v1:0'
+        )
     )
 
     bedrock_nova_model: str = field(
@@ -720,6 +746,10 @@ class Settings:
 
     def bedrock_models(self) -> dict[str, str]:
         return {'claude': self.bedrock_claude_model, 'nova': self.bedrock_nova_model}
+
+    def bedrock_gate_models(self) -> dict[str, str]:
+        """The same map, with Claude at the size the cheap questions want."""
+        return {'claude': self.bedrock_claude_gate_model, 'nova': self.bedrock_nova_model}
 
     def labels(self, language: str) -> dict[str, str]:
         return SECTION_LABELS.get(language, SECTION_LABELS['en'])

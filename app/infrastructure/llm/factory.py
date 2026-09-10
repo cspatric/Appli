@@ -25,8 +25,14 @@ from .chain import ProviderChain
 from .gemini import GeminiProvider
 
 
-def available_providers(settings: Settings) -> dict[str, LlmProvider]:
-    models = settings.bedrock_models()
+def available_providers(settings: Settings, *, gate: bool = False) -> dict[str, LlmProvider]:
+    """The providers this deployment can reach, by name.
+
+    ``gate`` picks the smaller Claude. The two chains ask for different work --
+    one writes a resume, the other answers "is this a job advert" -- and sizing
+    them together meant improving the first would silently pay for the second.
+    """
+    models = settings.bedrock_gate_models() if gate else settings.bedrock_models()
 
     return {
         'claude': BedrockProvider('claude', models['claude'], settings),
@@ -57,6 +63,6 @@ def build_gate_chain(settings: Settings) -> ProviderChain:
     at all is worse than a gate that occasionally runs expensively -- see how
     the graph treats a gate failure.
     """
-    registry = available_providers(settings)
+    registry = available_providers(settings, gate=True)
 
     return ProviderChain([registry[name] for name in GATE_ORDER if name in registry])

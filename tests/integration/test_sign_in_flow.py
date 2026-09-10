@@ -206,6 +206,84 @@ class TestCallback:
         assert _safe_target('/%5Cnot-a-separator') == '/%5Cnot-a-separator'
 
 
+class TestArrivingThroughSomebodysLink:
+    """The referral, on the door that has no form to put it in.
+
+    The password sign-up posts the code in its body. This one cannot: the
+    browser leaves this origin for the provider and comes back through a
+    redirect, and there is no JavaScript on that request to attach anything to
+    it. The cookie is the only thing that makes the trip, which is why it is a
+    cookie and not `sessionStorage`. Without this the majority of invited people
+    -- everybody who accepts an invitation and then signs up with Google -- were
+    attributed to nobody, and the referrer was never paid.
+    """
+
+    def test_a_google_sign_up_is_attributed_to_the_cookie(
+        self, secured_client, secured_app, sign_in, database
+    ):
+        with database.connect() as connection:
+            connection.execute(
+                'INSERT INTO users (id, email, name, referral_code) VALUES (%s, %s, %s, %s)',
+                ('alice', 'alice@example.com', 'Alice', 'ABCD2345'),
+            )
+
+        secured_client.set_cookie('ref', 'ABCD2345')
+
+        assert sign_in(secured_client).headers['Location'] == ONBOARDING_PATH
+
+        with database.connect() as connection:
+            row = connection.execute(
+                'SELECT referrer_id FROM referrals WHERE referrer_id = %s', ('alice',)
+            ).fetchone()
+
+        assert row is not None, 'the referrer was never credited with the sign-up'
+
+    def test_and_the_cookie_is_spent(self, secured_client, sign_in, database):
+        # Left behind, it follows this browser into whatever it does next.
+        with database.connect() as connection:
+            connection.execute(
+                'INSERT INTO users (id, email, name, referral_code) VALUES (%s, %s, %s, %s)',
+                ('alice', 'alice@example.com', 'Alice', 'ABCD2345'),
+            )
+
+        secured_client.set_cookie('ref', 'ABCD2345')
+        sign_in(secured_client)
+
+        assert secured_client.get_cookie('ref') is None
+
+    def test_an_unknown_code_does_not_stop_the_sign_in(self, secured_client, sign_in):
+        # A stale link must never cost somebody the account they came for.
+        secured_client.set_cookie('ref', 'ZZZZZZZZ')
+
+        assert sign_in(secured_client).headers['Location'] == ONBOARDING_PATH
+
+    def test_signing_in_again_later_attributes_nothing(
+        self, secured_client, sign_in, database
+    ):
+        """Attribution happens at account creation and never moves.
+
+        Somebody who already has an account and then clicks a friend's link has
+        a code in their cookie on the next sign-in. Reading it there would let a
+        referrer collect on people who were never theirs.
+        """
+        with database.connect() as connection:
+            connection.execute(
+                'INSERT INTO users (id, email, name, referral_code) VALUES (%s, %s, %s, %s)',
+                ('alice', 'alice@example.com', 'Alice', 'ABCD2345'),
+            )
+
+        sign_in(secured_client)
+        secured_client.set_cookie('ref', 'ABCD2345')
+        sign_in(secured_client)
+
+        with database.connect() as connection:
+            rows = connection.execute(
+                'SELECT referrer_id FROM referrals WHERE referrer_id = %s', ('alice',)
+            ).fetchall()
+
+        assert rows == []
+
+
 class TestAllowList:
     def test_an_address_off_the_list_cannot_sign_in(self, secured_settings, identity_provider, sign_in):
         from app import create_app

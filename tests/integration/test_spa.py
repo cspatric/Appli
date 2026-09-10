@@ -29,6 +29,8 @@ def built(settings, tmp_path):
     (build / 'assets' / 'index-abc123.js').write_text('console.log(1)', encoding='utf-8')
     (build / 'manifest.webmanifest').write_text('{"name": "Currículo"}', encoding='utf-8')
     (build / 'favicon.svg').write_text('<svg/>', encoding='utf-8')
+    (build / 'robots.txt').write_text('User-agent: *\nAllow: /$\n', encoding='utf-8')
+    (build / 'sitemap.xml').write_text('<urlset/>', encoding='utf-8')
     (build / 'sw.js').write_text('self.addEventListener("fetch", () => {})', encoding='utf-8')
     (build / 'icons' / 'icon-192.png').write_bytes(b'\x89PNG\r\n\x1a\n')
     object.__setattr__(settings, 'frontend', build)
@@ -86,6 +88,21 @@ class TestWithABuild:
         assert answer.status_code == 401
         assert b'id="root"' not in answer.data
         assert built.get('/openapi.json').status_code == 200
+
+    def test_the_crawler_files_are_served_as_themselves(self, built):
+        # Without their own routes these match the catch-all, and a crawler
+        # asking what it may index is handed the application's index page --
+        # which parses as no rules at all.
+        robots = built.get('/robots.txt')
+
+        assert robots.status_code == 200
+        assert 'text/plain' in robots.headers['Content-Type']
+        assert b'Sitemap' in robots.data or b'User-agent' in robots.data
+
+        sitemap = built.get('/sitemap.xml')
+
+        assert sitemap.status_code == 200
+        assert 'xml' in sitemap.headers['Content-Type']
 
     def test_a_front_end_route_without_a_build_says_so(self, client):
         # The same answer the root gives: whoever cloned the repository and ran

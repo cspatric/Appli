@@ -320,6 +320,15 @@ class TestTheEndpoint:
 
         assert secured_client.get('/api/referrals').get_json()['reward'] == REFERRAL_REWARD_CREDITS
 
+    def test_and_the_reward_is_ten_because_that_is_what_the_advert_promises(self, secured_client, sign_in):
+        # The flyer that opens on every visit says "ganhe 10 análises grátis"
+        # and reads the number from this field, so the two cannot drift. What
+        # this test holds shut is the other direction: lowering the constant
+        # would quietly lower the promise on a page nobody re-read.
+        sign_in(secured_client)
+
+        assert secured_client.get('/api/referrals').get_json()['reward'] == 10
+
     def test_a_fresh_account_has_a_code_and_nobody_invited(self, secured_client, sign_in):
         sign_in(secured_client)
 

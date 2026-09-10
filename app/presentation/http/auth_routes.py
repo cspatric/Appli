@@ -24,7 +24,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from flask import Blueprint, jsonify, redirect, render_template, request, url_for
+from flask import (
+    Blueprint,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
 from pydantic import ValidationError
 
 from ...domain.errors import AccessDenied, AuthenticationFailed, MailNotSent
@@ -123,6 +131,31 @@ def _validation_message(error: ValidationError) -> str:
     return f"{where}: {first.get('msg', 'valor inválido')}"
 
 
+#: Where the browser keeps the referral code it arrived with.
+#:
+#: Written by the front end when somebody lands on `/?ref=CODE`, and read here
+#: rather than only being posted in the sign-up body, because the Google flow
+#: leaves this origin and comes back through a redirect: there is no JavaScript
+#: on the way in to attach anything to that request. The cookie simply arrives
+#: with it -- which is the entire reason it is a cookie and not `sessionStorage`.
+#:
+#: `SameSite=Lax` on the writing side is what makes it survive that trip, the
+#: same call the session cookie makes for the same reason.
+REFERRAL_COOKIE = 'ref'
+
+
+def _forget_referral(response: Any) -> Any:
+    """Spend the code: an account now exists, so it must not attribute a second.
+
+    Called on both doors. The front end clears it too on the password path, and
+    both are a delete on the same name and path, so whichever lands first wins
+    and the other is a no-op.
+    """
+    response.delete_cookie(REFERRAL_COOKIE, path='/')
+
+    return response
+
+
 def _security_event(name: str, user_id: str | None = None, **fields: Any) -> None:
     """Write down something that happened to an account.
 
@@ -160,13 +193,18 @@ def register() -> Any:
     except ValidationError as error:
         return jsonify({'error': _validation_message(error)}), 422
 
+    # The body first, the cookie as the fallback. They are the same code in the
+    # normal case; the cookie is what is left when the page was reloaded between
+    # landing and signing up, and the body is what is left when cookies are off.
+    ref = payload.ref or request.cookies.get(REFERRAL_COOKIE, '')
+
     user, token = services().accounts.register(
-        email=payload.email, name=payload.name, password=payload.password, ref=payload.ref
+        email=payload.email, name=payload.name, password=payload.password, ref=ref
     )
     open_session(token)
-    _security_event('account_created', user.id, referred=bool(payload.ref))
+    _security_event('account_created', user.id, referred=bool(ref))
 
-    return jsonify(_session_body(user)), 201
+    return _forget_referral(make_response(jsonify(_session_body(user)), 201))
 
 
 @blueprint.post('/auth/login')
@@ -400,8 +438,11 @@ def callback(provider: str) -> Any:
         )
         # ``adopt`` is what turns a verified identity into a row here: linking it
         # to an existing account when the address matches, creating one when it
-        # does not, and granting the welcome credits on the first arrival.
-        _, token, created = services().accounts.adopt(identity)
+        # does not, granting the welcome credits on the first arrival, and
+        # attributing that arrival to whoever's link brought them.
+        _, token, created = services().accounts.adopt(
+            identity, request.cookies.get(REFERRAL_COOKIE, '')
+        )
     except (AuthenticationFailed, AccessDenied) as error:
         return redirect(url_for('auth.sign_in_page', error=str(error)))
 
@@ -415,7 +456,7 @@ def callback(provider: str) -> Any:
     # It goes in the URL rather than in the session because the browser is being
     # redirected anyway, and the page reads the hash on the way in.
     if created:
-        return redirect(ONBOARDING_PATH)
+        return _forget_referral(make_response(redirect(ONBOARDING_PATH)))
 
     return redirect(_safe_target(target))
 

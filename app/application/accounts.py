@@ -103,7 +103,7 @@ class Accounts:
 
         return user, self._session(user)
 
-    def adopt(self, identity: Identity) -> tuple[User, str, bool]:
+    def adopt(self, identity: Identity, ref: str = '') -> tuple[User, str, bool]:
         """Turn a verified provider identity into a local account and a session.
 
         ``SignIn`` has already refused anything the provider did not mark
@@ -113,9 +113,24 @@ class Accounts:
         The third value says whether this was a sign-up. A first sign-in through
         a provider creates the account, and that is the one moment the opening
         questions belong in front of somebody.
+
+        ``ref`` is the code the browser arrived with, and it is read here for the
+        same reason it is read in ``register``: this is the moment the account
+        comes into existence. Without it, everybody who accepted an invitation
+        and then signed up with Google was attributed to nobody -- which is the
+        majority of sign-ups on a page that offers the button, and a referrer
+        who is never paid for work they did.
+
+        Only on ``created``. A code sitting in the cookie of somebody who
+        already has an account is somebody who clicked a friend's link while
+        signed up: attribution happens at account creation and never moves, and
+        this is the door that would move it.
         """
         user, created = self._users.from_identity(identity)
         self._billing.welcome(user.id)
+
+        if created:
+            self._attribute(user.id, ref)
 
         # The provider's own photograph, on every sign-in rather than only the
         # first: an account that has none yet gets one the next time somebody

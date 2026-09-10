@@ -37,7 +37,12 @@ import secrets
 from dataclasses import dataclass, field
 
 #: What the referrer gets when a referred account first pays.
-REFERRAL_REWARD_CREDITS = 5
+#:
+#: Ten, and the number is here rather than in the pages that shout about it:
+#: the flyer, the referral page and the ledger all read it from the API, so
+#: raising it is this line and nothing else. A number typed into a headline is
+#: a promise nobody can keep in sync with what is actually paid.
+REFERRAL_REWARD_CREDITS = 10
 
 #: The alphabet a code is drawn from.
 #:
@@ -58,7 +63,7 @@ def make_code() -> str:
     ``secrets`` rather than ``random``: this is a bearer token in a URL, and one
     somebody can predict is one somebody can attribute their own sign-ups to.
     Thirty-one characters over eight places is about 8.5e11 codes, which is a
-    space nobody enumerates for five credits a hit.
+    space nobody enumerates for ten credits a hit.
     """
     return ''.join(secrets.choice(ALPHABET) for _ in range(CODE_LENGTH))
 

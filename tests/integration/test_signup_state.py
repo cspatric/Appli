@@ -161,6 +161,59 @@ class TestArrivingThroughSomebodysLink:
 
         assert browser.get('/auth/session').get_json()['authenticated'] is True
 
+    def test_the_cookie_carries_it_when_the_body_does_not(self, enrol, metered):
+        """The link is read on the landing page; the account is made later.
+
+        The front end writes `?ref=` into a cookie because the two moments are
+        not the same visit, and the server has to accept it from there or the
+        cookie is decoration.
+        """
+        alice = enrol()
+        browser = metered.test_client()
+        browser.set_cookie('ref', code_of(alice))
+
+        answer = browser.post('/auth/register', json={
+            'email': f'{uuid.uuid4().hex[:10]}@example.com',
+            'name': 'Invited By Cookie',
+            'password': 'correct-horse-battery',
+        })
+
+        assert answer.status_code == 201, answer.get_json()
+        assert len(alice.get('/api/referrals').get_json()['invited']) == 1
+
+    def test_and_the_body_wins_when_both_are_there(self, enrol, metered):
+        # The body is what this visit decided; the cookie is what some earlier
+        # one left behind. They are the same code in the normal case.
+        alice = enrol()
+        carol = enrol()
+        browser = metered.test_client()
+        browser.set_cookie('ref', code_of(carol))
+
+        answer = browser.post('/auth/register', json={
+            'email': f'{uuid.uuid4().hex[:10]}@example.com',
+            'name': 'Invited By Body',
+            'password': 'correct-horse-battery',
+            'ref': code_of(alice),
+        })
+
+        assert answer.status_code == 201, answer.get_json()
+        assert len(alice.get('/api/referrals').get_json()['invited']) == 1
+        assert carol.get('/api/referrals').get_json()['invited'] == []
+
+    def test_the_cookie_is_spent_and_cleared(self, enrol, metered):
+        # Left behind, it would follow this browser into the next sign-up and
+        # attribute somebody else's account to the same referrer.
+        alice = enrol()
+        browser = metered.test_client()
+        browser.set_cookie('ref', code_of(alice))
+        browser.post('/auth/register', json={
+            'email': f'{uuid.uuid4().hex[:10]}@example.com',
+            'name': 'Invited By Cookie',
+            'password': 'correct-horse-battery',
+        })
+
+        assert browser.get_cookie('ref') is None
+
     def test_nobody_refers_themselves_by_reusing_their_own_code(self, enrol):
         # The first thing anybody tries. The code is minted on read, so a
         # second account cannot present the first one's code as its own -- but

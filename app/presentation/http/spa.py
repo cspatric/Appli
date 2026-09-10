@@ -60,6 +60,8 @@ RESERVED = frozenset({
     'sw.js',
     'manifest.webmanifest',
     'favicon.svg',
+    'robots.txt',
+    'sitemap.xml',
 })
 
 #: The worker decides what every later request is answered from, so a stale copy
@@ -140,6 +142,22 @@ def spa_blueprint(build: Path) -> Blueprint:
     @blueprint.get('/favicon.svg')
     def favicon() -> Any:
         return send_from_directory(build, 'favicon.svg')
+
+    @blueprint.get('/robots.txt')
+    def robots() -> Any:
+        """What a crawler is allowed to ask for.
+
+        A root route rather than a static file swept up by the catch-all, and
+        the difference matters: without it, `/robots.txt` matches
+        `/<path:unknown>` and a crawler asking what it may index is handed the
+        application's index page. Which parses as no rules at all.
+        """
+        return send_from_directory(build, 'robots.txt', mimetype='text/plain')
+
+    @blueprint.get('/sitemap.xml')
+    def sitemap() -> Any:
+        """The one URL worth indexing. See the file for why it is one."""
+        return send_from_directory(build, 'sitemap.xml', mimetype='application/xml')
 
     @blueprint.get('/<path:unknown>')
     def application(unknown: str) -> Any:

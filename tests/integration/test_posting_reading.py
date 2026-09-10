@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.application.billing import LOCAL_OWNER
 from app.domain.models import JobInsight
 
 POSTING = (
@@ -191,15 +192,20 @@ class TestTheExample:
         assert '90000-0000' in contact['phone']
 
 
-def row_id(app, public_id: str) -> int:
-    """The internal id behind a public one.
+def row_id(app, public_id: str, owner: str | None = LOCAL_OWNER) -> int:
+    """The internal id behind a public one, for the account that owns it.
 
     The API speaks uuids and the translation store is keyed by the row's own
     number, which is the right split — the number never leaves the server. A
     test that writes straight to the store has to cross that line explicitly
     rather than posting a uuid into a bigint column.
+
+    The owner is passed because `find_public` requires one: it is the lookup a
+    URL can reach, so it cannot be called without saying whose row is wanted.
+    The default is the account the suite is signed in as: `client` runs against
+    the seeded one, whose id is `local`.
     """
-    found = app.extensions['resume_services'].repository.find_public(public_id)
+    found = app.extensions['resume_services'].repository.find_public(public_id, owner=owner)
 
     assert found is not None, f'no resume {public_id}'
 

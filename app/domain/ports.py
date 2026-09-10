@@ -312,6 +312,26 @@ class DocumentCompiler(Protocol):
 
 
 @runtime_checkable
+class GrantStore(Protocol):
+    """Credits a plan owes over time, and the claim that hands one month over.
+
+    The annual plan is one sale that delivers monthly. This is the schedule; the
+    ledger is still the only thing that moves a balance.
+    """
+
+    def open(self, owner: str, plan: str, credits: int, months: int) -> None:
+        """Promise ``credits`` a month for ``months`` more months."""
+
+    def claim_due(self, owner: str) -> list[tuple[str, int]]:
+        """Take every month that has come due. Plan and credits, each."""
+
+    def pending(self, owner: str) -> int:
+        """How many months are still owed."""
+
+    def forget(self, owner: str) -> int: ...
+
+
+@runtime_checkable
 class PhotoStore(Protocol):
     """The profile photograph, one per account.
 
@@ -376,15 +396,25 @@ class ResumeWriter(Protocol):
 class ResumeReader(Protocol):
     """Reading resume records."""
 
-    def find_public(self, public_id: str, *, owner: str | None = None) -> Resume | None:
-        """One resume by the id a client knows it as.
+    def find_public(self, public_id: str, *, owner: str | None) -> Resume | None:
+        """One resume by the id a client knows it as, scoped to an account.
 
-        The identifier that crosses the boundary. A malformed one is nothing
-        rather than an error: a typo in a URL is a 404, not a 500.
+        The identifier that crosses the boundary, so the scope crosses it too:
+        ``owner`` has no default, and an implementation must filter on it rather
+        than check afterwards. ``None`` is a scope like any other -- the single
+        account of a deployment with no sign-in -- and never "any account".
+
+        A malformed id is nothing rather than an error: a typo in a URL is a
+        404, not a 500.
         """
 
-    def find(self, resume_id: int, *, owner: str | None = None) -> Resume | None:
-        """One resume. With an ``owner``, only if it belongs to them."""
+    def find(self, resume_id: int) -> Resume | None:
+        """One resume by its internal key, unscoped.
+
+        For callers that already hold the key, which only this server ever does:
+        the queue and the hooks it calls. Nothing arriving from a client reaches
+        this -- a client knows the public id, and that one is scoped.
+        """
 
     def latest(self, how_many: int = 20, *, owner: str | None = None) -> list[Resume]:
         """The most recent resumes, scoped to an owner when one is given."""

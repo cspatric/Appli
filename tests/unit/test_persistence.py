@@ -46,14 +46,28 @@ class TestRepository:
         assert stored.provider == 'claude'
 
     def test_one_owners_resume_is_invisible_to_another(self, database):
+        # Through `find_public`, which is the door a URL can reach and the only
+        # one that takes an owner. `find` is by the internal key, which never
+        # leaves this process -- see the two methods' docstrings.
         repository = make_repository(database)
         mine = repository.create(
             title='T', language='en', job_posting='x' * 60, notes=None, owner='me'
-        ).id
+        )
 
-        assert repository.find(mine, owner='someone-else') is None
+        assert repository.find_public(mine.public_id, owner='someone-else') is None
         assert repository.latest(owner='someone-else') == []
-        assert repository.find(mine, owner='me') is not None
+        assert repository.find_public(mine.public_id, owner='me') is not None
+
+    def test_and_no_owner_is_a_scope_rather_than_a_skeleton_key(self, database):
+        # `None` means the single account of a deployment with no sign-in. It
+        # used to drop the owner clause altogether, which meant any id could be
+        # read by anybody who could name it.
+        repository = make_repository(database)
+        theirs = repository.create(
+            title='T', language='en', job_posting='x' * 60, notes=None, owner='me'
+        )
+
+        assert repository.find_public(theirs.public_id, owner=None) is None
 
     def test_without_an_owner_nothing_is_scoped(self, database):
         # With authentication off there is one user and nothing to separate.

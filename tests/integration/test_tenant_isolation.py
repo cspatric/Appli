@@ -214,6 +214,32 @@ class TestTheGeneratedWork:
         assert second.get(f'/api/resumes/{made}/state').status_code == 404
         assert second.get(f'/api/resumes/{made}.pdf').status_code == 404
 
+    def test_the_lookup_is_scoped_even_when_nobody_owns_the_request(self, app, two_accounts):
+        """The hole this closes, at the layer that had it.
+
+        `find_public` used to add the owner clause only when an owner was given,
+        so `owner=None` meant "no restriction" rather than "the account with no
+        owner" -- and `None` is a real account here, the single one of a
+        deployment with no sign-in. Every route passes an owner today; this is
+        what keeps the next one from being able to forget.
+        """
+        repository = app.extensions['resume_services'].repository
+        theirs = repository.create(
+            title='Theirs', language='en', job_posting=POSTING, notes=None,
+            owner=owner_of(app, 'first@example.com'),
+        )
+        public = theirs.public_id
+
+        # No owner is a scope, not a skeleton key.
+        assert repository.find_public(public, owner=None) is None
+        assert repository.find_public(public, owner='somebody-else') is None
+        assert repository.find_public(public, owner=owner_of(app, 'first@example.com')) is not None
+
+    def test_and_a_malformed_id_is_nothing_rather_than_an_error(self, app, two_accounts):
+        repository = app.extensions['resume_services'].repository
+
+        assert repository.find_public('not-a-uuid', owner=None) is None
+
     def test_nor_can_a_reading(self, app, two_accounts):
         from app.domain.models import JobInsight
 

@@ -111,17 +111,33 @@ class PostgresResumeRepository:
     def mark(self, resume_id: int, status: ResumeStatus, *, error: str | None = None) -> None:
         self.update(resume_id, status=status, error=error)
 
-    def find(self, resume_id: int, *, owner: str | None = None) -> Resume | None:
-        """One resume by its internal key, or nothing.
+    def find(self, resume_id: int) -> Resume | None:
+        """One resume by its internal key, unscoped, or nothing.
 
-        For callers that already hold the key -- the queue, which was handed it
-        when the row was made. Anything arriving from a client comes through
-        ``find_public`` instead.
+        Deliberately not scoped, and deliberately not reachable from a URL: the
+        key is the row's own integer, which only this server ever holds. The
+        queue is handed it when the row is made, and the refund hook is handed
+        it by the queue.
+
+        Anything arriving from a client comes through ``find_public``, which
+        takes an owner and cannot be called without one.
         """
-        return self._one('r.id = %s', resume_id, owner=owner)
+        return self._one('r.id = %s', resume_id)
 
-    def find_public(self, public_id: str, *, owner: str | None = None) -> Resume | None:
-        """One resume by the id a client knows it as.
+    def find_public(self, public_id: str, *, owner: str | None) -> Resume | None:
+        """One resume by the id a client knows it as, scoped to an account.
+
+        ``owner`` has no default. That is the point of this method: it is the
+        one a URL can reach, so forgetting to scope it has to be impossible
+        rather than merely unlikely.
+
+        ``IS NOT DISTINCT FROM``, so ``None`` scopes to the rows with no owner
+        rather than dropping the filter. The clause used to be added only when
+        an owner was given, which read as "no owner, no restriction" -- and that
+        is not what ``None`` means here. It means the single account of a
+        deployment with no sign-in, exactly as it does everywhere else in this
+        file. One caller reaching this with ``None`` while several accounts
+        existed would have been handed any row whose id it could name.
 
         The UUID is parsed before it reaches the query: Postgres raises on a
         malformed uuid literal, and a 500 for a typo in a URL is worse than the
@@ -132,24 +148,20 @@ class PostgresResumeRepository:
         except (ValueError, AttributeError, TypeError):
             return None
 
-        return self._one('r.public_id = %s', str(wanted), owner=owner)
+        return self._one(
+            'r.public_id = %s AND r.owner IS NOT DISTINCT FROM %s', str(wanted), owner
+        )
 
-    def _one(self, where: str, value: Any, *, owner: str | None) -> Resume | None:
-        """One row, scoped.
+    def _one(self, where: str, *values: Any) -> Resume | None:
+        """One row matching a clause this file wrote.
 
-        The owner is part of the WHERE clause rather than a check on the way
-        out. That difference matters: a caller that forgets to compare cannot
-        leak a row, and "not yours" and "does not exist" answer identically.
+        ``where`` is a literal from the two methods above and never from a
+        caller; the values are always parameters.
         """
         query = SQL(SELECT_RESUME + ' WHERE {}').format(SQL(where))
-        parameters: list[Any] = [value]
-
-        if owner is not None:
-            query = SQL('{} AND r.owner = %s').format(query)
-            parameters.append(owner)
 
         with self._db.connect() as connection:
-            row = connection.execute(query, parameters).fetchone()
+            row = connection.execute(query, list(values)).fetchone()
 
         if row is None:
             return None

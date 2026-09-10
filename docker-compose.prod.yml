@@ -24,10 +24,16 @@
 #     machine -- two model calls and four LaTeX runs at once. This instance has
 #     two cores and shares them.
 #
-# The observability services are simply not started: five more containers on a
-# machine with 2 GB of memory is not a trade this deployment can make. They are
-# still in the base file, still work, and reaching Grafana is an SSH tunnel
-# away on a machine that can afford it.
+# The observability services move behind a profile rather than being left out,
+# because leaving them out is not a thing an overlay can do -- a service in the
+# base file with no profile starts on a bare `up`, and the first attempt at
+# this deployment sat there pulling Grafana onto a machine with 2 GB of memory.
+# A profile is the only switch compose has for "present, not started":
+#
+#     docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#         --profile observability up -d
+#
+# on a host that can afford it. Reaching Grafana is still an SSH tunnel.
 
 name: appli
 
@@ -96,6 +102,31 @@ services:
       - --concurrency=2
       - --prefetch-multiplier=1
       - --loglevel=INFO
+
+  # --- Present, not started --------------------------------------------------
+  #
+  # Profiles merge rather than replace, so naming one here is enough to keep
+  # these out of a bare `up` while leaving them exactly as the base file has
+  # them. Flower joins them: it is a window onto the same queues, and it is
+  # another Python process to feed.
+
+  prometheus:
+    profiles: [observability]
+
+  tempo:
+    profiles: [observability]
+
+  loki:
+    profiles: [observability]
+
+  promtail:
+    profiles: [observability]
+
+  grafana:
+    profiles: [observability]
+
+  flower:
+    profiles: [observability]
 
 networks:
   # Created out of band rather than by this file, because the other end of it

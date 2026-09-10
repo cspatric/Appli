@@ -113,6 +113,7 @@ docker exec meet-patric-web nginx -t && docker exec meet-patric-web nginx -s rel
 ## What this machine cannot do
 
 Two cores and 2 GB of memory, shared with the other application. The overlay
-narrows both Celery pools and starts no observability stack for that reason. A
-second concurrent generation will swap. The fix is a bigger instance, not a
-smaller `--concurrency`.
+narrows both Celery pools and holds the observability stack behind a
+`observability` profile for that reason -- a bare `up` starts seven containers,
+not thirteen. A second concurrent generation will swap. The fix is a bigger
+instance, not a smaller `--concurrency`.

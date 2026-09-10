@@ -8,6 +8,7 @@
     Everything the layout changes lives in this preamble. See
     `resume_body.tex.j2` for the part all three templates share.
 #>
+<% import '_contact.tex.j2' as contact %>
 \documentclass[10pt,a4paper]{article}
 
 \usepackage{lmodern}
@@ -59,8 +60,8 @@
 
 {\centering
   {\LARGE << header['name'] | tex >>}\par\vspace{2pt}
-  {\footnotesize << title | tex >> \textbar{} \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> } \textbar{} \href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> } \textbar{} \href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> }}\par
-  {\footnotesize << header['phone'] | tex >> \textbar{} << header['email'] | tex >>}\par
+  {\footnotesize << title | tex >> \textbar{} << contact.site(header['website']) >> \textbar{} << contact.site(header['linkedin']) >> \textbar{} << contact.site(header['github']) >>}\par
+  {\footnotesize << contact.phone(header['phone']) >> \textbar{} << contact.mail(header['email']) >>}\par
 }
 
 \vspace{7pt}

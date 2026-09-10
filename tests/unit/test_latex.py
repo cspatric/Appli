@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from app.domain.models import ResumeContent
-from app.infrastructure.latex.escaping import escape, escape_url
+from app.infrastructure.latex.escaping import (
+    escape,
+    escape_url,
+    mailto_url,
+    tel_url,
+    web_url,
+)
 from app.infrastructure.latex.locator import CompilerLocator
 from app.infrastructure.latex.renderer import LatexRenderer
 from app.infrastructure.profile.yaml_profile import YamlProfile
@@ -77,6 +83,95 @@ class TestUrls:
         assert escape_url(hostile) == ''
 
 
+class TestContactLinks:
+    """A resume carries three kinds of link, and two of them were plain text.
+
+    A phone number nobody can tap is a number the reader retypes into a keypad,
+    and an email address nobody can click is one they retype into a mail
+    client. Both were printed as text in all five layouts.
+    """
+
+    @pytest.mark.parametrize('written, dialled', [
+        ('+55 31 98929-0301', 'tel:+5531989290301'),
+        ('(11) 98888 7777', 'tel:11988887777'),
+        ('+1 (415) 555-2671', 'tel:+14155552671'),
+        ('11 9 8888 7777', 'tel:11988887777'),
+    ])
+    def test_a_number_written_the_way_people_write_them_still_dials(self, written, dialled):
+        # `tel:` takes the number and nothing else, so the spaces, brackets and
+        # dashes have to come out before it is a valid target.
+        assert tel_url(written) == dialled
+
+    def test_the_country_code_is_kept(self):
+        # Dropping the plus makes an international number dial the wrong place.
+        assert tel_url('+55 31 98929-0301').startswith('tel:+')
+
+    @pytest.mark.parametrize('not_a_number', ['123', '', 'ramal 42', '1' * 25, None])
+    def test_and_anything_that_is_not_a_number_is_not_linked(self, not_a_number):
+        # A dead `href` is worse than none: it looks clickable and goes
+        # nowhere. The templates print plain text when they get an empty target.
+        assert tel_url(not_a_number) == ''
+
+    def test_an_address_becomes_a_mailto(self):
+        assert mailto_url('ana@example.com') == 'mailto:ana@example.com'
+
+    def test_and_keeps_compiling_when_it_carries_latex_syntax(self):
+        # An underscore in an address is ordinary, and unescaped it is a
+        # subscript that brings the compilation down.
+        assert mailto_url('a_b%c@example.com') == r'mailto:a\_b\%c@example.com'
+
+    @pytest.mark.parametrize('not_an_address', ['ana at example.com', 'ana@', '@example.com', ''])
+    def test_and_anything_that_is_not_one_is_not_linked(self, not_an_address):
+        assert mailto_url(not_an_address) == ''
+
+    def test_a_domain_gets_the_scheme_it_needs(self):
+        assert web_url('www.example.dev') == 'https://www.example.dev'
+
+    def test_and_one_that_has_a_scheme_does_not_get_a_second(self):
+        # The templates used to write `'https://' ~ website` unconditionally,
+        # so anybody who pasted a full address got `https://https://...`: a
+        # link that compiles, looks right and goes nowhere.
+        assert web_url('https://example.dev') == 'https://example.dev'
+
+    def test_however_it_was_capitalised(self):
+        assert web_url('HTTPS://Example.dev') == 'https://Example.dev'
+
+    @pytest.mark.parametrize('hostile', ['javascript:alert(1)', 'data:text/html,x', 'mailto:a@b.co'])
+    def test_and_a_scheme_that_is_not_the_web_is_refused_rather_than_prefixed(self, hostile):
+        assert web_url(hostile) == ''
+
+
+class TestEveryLayoutLinksItsContacts:
+    @pytest.fixture
+    def renderer(self, settings):
+        return LatexRenderer(settings, YamlProfile(settings.profile), TEMPLATES)
+
+    LAYOUTS = ['classic', 'compact', 'modern', 'banner', 'sidebar']
+
+    @pytest.mark.parametrize('template', LAYOUTS)
+    def test_the_email_is_clickable(self, renderer, template):
+        assert 'mailto:' in renderer.render(ResumeContent(summary='S'), 'en', template)
+
+    @pytest.mark.parametrize('template', LAYOUTS)
+    def test_and_so_is_the_phone_number(self, renderer, template):
+        assert r'\href{tel:' in renderer.render(ResumeContent(summary='S'), 'en', template)
+
+    @pytest.mark.parametrize('template', LAYOUTS)
+    def test_and_the_website_has_exactly_one_scheme(self, renderer, template):
+        assert 'https://https://' not in renderer.render(ResumeContent(summary='S'), 'en', template)
+
+    def test_a_project_link_without_a_scheme_still_points_somewhere(self, renderer):
+        # Typed as `github.com/me/thing`, which is how people write them, this
+        # used to fail the URL check and render an empty target.
+        content = ResumeContent(
+            summary='S',
+            projects=[{'name': 'Thing', 'period': '2024', 'link': 'github.com/me/thing',
+                       'bullets': ['Did it.']}],
+        )
+
+        assert 'https://github.com/me/thing' in renderer.render(content, 'en')
+
+
 class TestRendering:
     @pytest.fixture
     def renderer(self, settings):
@@ -96,6 +191,82 @@ class TestRendering:
 
         assert 'built-in method' not in output
         assert 'Python' in output
+
+    def test_a_project_with_no_link_offers_nothing_to_click(self, renderer):
+        # "(Ver projeto)" over an empty \href is a control that looks clickable
+        # and goes nowhere.
+        output = renderer.render(
+            ResumeContent(summary='s', projects=[
+                {'name': 'Pauta', 'period': '2024', 'link': '', 'bullets': ['Did a thing.']},
+            ]),
+            'pt',
+        )
+
+        assert 'Pauta' in output
+        assert 'Ver projeto' not in output
+        assert '\\href{}' not in output
+
+    def test_nor_does_one_whose_link_is_not_an_address(self, renderer):
+        # The guard is on the filtered value, not the raw field: "em breve" is
+        # truthy and is not a URL, and it used to print the link anyway.
+        output = renderer.render(
+            ResumeContent(summary='s', projects=[
+                {'name': 'Pauta', 'period': '2024', 'link': 'em breve', 'bullets': []},
+            ]),
+            'pt',
+        )
+
+        assert 'Ver projeto' not in output
+
+    def test_a_record_with_no_title_is_not_printed_at_all(self, renderer):
+        # It has nothing to say, and it drew an empty bold line with a date
+        # beside it.
+        output = renderer.render(
+            ResumeContent(summary='s', experience=[
+                {'role': '', 'period': 'mar 2025', 'bullets': ['Something.']},
+            ]),
+            'pt',
+        )
+
+        assert 'mar 2025' not in output
+        assert 'Something.' not in output
+
+    def test_an_empty_bullet_takes_no_line(self, renderer):
+        output = renderer.render(
+            ResumeContent(summary='s', experience=[
+                {'role': 'Acme | Dev', 'period': '2024', 'bullets': ['Real one.', '', '   ']},
+            ]),
+            'pt',
+        )
+
+        assert output.count('\\item') == 1
+
+    def test_the_header_leaves_no_bar_behind_a_field_nobody_filled_in(self, renderer):
+        # The separators used to be written between three fixed slots, so a
+        # profile with no website printed "| |" in the middle of its header.
+        output = renderer.render(ResumeContent(summary='s'), 'pt', 'classic', owner='nobody')
+
+        assert '\\textbar{} \\textbar{}' not in output
+
+    def test_an_address_is_printed_without_its_scheme(self, renderer):
+        # The click still goes to the whole address; the line is what gets
+        # shorter, and the header is the line competing hardest for width.
+        from app.infrastructure.latex.escaping import short_label
+
+        assert short_label('https://www.linkedin.com/in/ana-julia/') == 'linkedin.com/in/ana-julia'
+
+    def test_every_entry_is_wrapped_so_it_cannot_split_across_pages(self, renderer):
+        # A minipage never breaks. Asserted on the source rather than on a PDF
+        # because it is a property of the template, and compiling one here
+        # would need TeX for a question TeX does not decide.
+        output = renderer.render(
+            ResumeContent(summary='s', experience=[
+                {'role': 'Acme | Dev', 'period': '2024', 'bullets': ['One.', 'Two.']},
+            ]),
+            'pt',
+        )
+
+        assert '\\begin{minipage}' in output
 
     def test_a_hostile_field_cannot_become_a_command(self, renderer):
         output = renderer.render(ResumeContent(summary=r'\input{/etc/passwd}'), 'en')
@@ -119,9 +290,13 @@ class TestRendering:
 
         assert '\\openin' not in output
         assert '\\newread' not in output
-        # Dropped rather than escaped: an \href target is rebuilt by hyperref,
-        # so a backslash there would come back to life.
-        assert '\\href{}' in output
+        # No link at all, rather than a link to nothing. The target is dropped
+        # for the same reason as before -- an \href target is rebuilt by
+        # hyperref, so a backslash there would come back to life -- and the
+        # value is then printed as escaped text instead of being wrapped in an
+        # empty \href. A dead link looks clickable and goes nowhere.
+        assert '\\href{}' not in output
+        assert '\\textbackslash{}openin' in output
 
     def test_a_real_link_still_reaches_the_document(self, settings):
         # The guard is not allowed to cost the feature: the scheme lives in the
@@ -217,7 +392,10 @@ class TestTheLayouts:
             )
 
             assert '\\input{/etc/passwd}' not in output, name
-            assert '\\href{}' in output, name
+            # Printed as text, not wrapped in an empty link. See the note on
+            # the same case above.
+            assert '\\href{}' not in output, name
+            assert '\\textbackslash{}input' in output, name
 
 
 class TestCompilerLocator:

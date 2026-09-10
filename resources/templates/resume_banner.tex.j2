@@ -18,6 +18,7 @@
     somebody's resume. When the profile grows a photo, this is the template
     that wants it.
 #>
+<% import '_contact.tex.j2' as contact %>
 \documentclass[11pt,a4paper]{article}
 
 \usepackage{lmodern}
@@ -72,8 +73,8 @@
   \begin{minipage}[t]{\dimexpr\paperwidth-2\fboxsep\relax}
     \vspace{6pt}
     \centering{\small\color{muted}
-      << header['email'] | tex >> \quad\textbar\quad << header['phone'] | tex >> \quad\textbar\quad
-      \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> }
+      << contact.mail(header['email']) >> \quad\textbar\quad << contact.phone(header['phone']) >> \quad\textbar\quad
+      << contact.site(header['website']) >>
     }
     \vspace{6pt}
   \end{minipage}%
@@ -115,7 +116,7 @@
 <% for item in projects %>
 \dated{<< item['name'] | tex >>}{}{<< item['period'] | tex >>}
 <% if item['link'] %>
-{\small\color{muted}\href{<< item['link'] | url >>}{ << item['link'] | tex >> }}\par
+{\small\color{muted}<< contact.site(item['link']) >>}\par
 <% endif %>
 <% if item['bullets'] %>
 \begin{itemize}

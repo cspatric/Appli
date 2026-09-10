@@ -16,6 +16,7 @@
     split between two. What is shared is the data; the arrangement is the
     template's whole job.
 #>
+<% import '_contact.tex.j2' as contact %>
 \documentclass[10.5pt,a4paper]{article}
 
 \usepackage{lmodern}
@@ -71,11 +72,11 @@
       \hspace{4pt}\begin{minipage}{\dimexpr\linewidth-12pt\relax}
 
         {\large\bfseries << labels['contact'] | tex >>}\par\vspace{4pt}
-        {\small << header['email'] | tex >>}\par
-        {\small << header['phone'] | tex >>}\par
-        {\small\href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> }}\par
-        {\small\href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> }}\par
-        {\small\href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> }}\par
+        {\small << contact.mail(header['email']) >>}\par
+        {\small << contact.phone(header['phone']) >>}\par
+        {\small << contact.site(header['website']) >>}\par
+        {\small << contact.site(header['linkedin']) >>}\par
+        {\small << contact.site(header['github']) >>}\par
 
 <% if skills %>
         \asidehead{<< labels['skills'] | tex >>}

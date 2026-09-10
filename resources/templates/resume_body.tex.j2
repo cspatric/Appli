@@ -24,37 +24,67 @@
 \end{itemize}
 <% endif %>
 
-<% if experience %>
-\section*{ << labels['experience'] | tex >> }
-<% for item in experience %>
-\roleentry{ << item['role'] | tex >> }{ << item['period'] | tex >> }
-<% if item['bullets'] %>
+<# One job or one project, kept whole.
+
+   The minipage is the whole point: a `minipage` never breaks across a page, so
+   a heading cannot end up alone at the foot of one with its bullets stranded
+   on the next. `\needspace` inside `\roleentry` reserved three lines, which
+   was enough for the heading and nothing else -- exactly the split this fixes.
+
+   The cost is honest and worth naming: an entry taller than a page would
+   overflow rather than split. Four bullets cannot get near that.
+
+   A record with no title is not printed at all. It has nothing to say and it
+   would draw an empty bold line with a date beside it. #>
+<% macro entry(heading, period, bullets, target='', target_label='') %>
+<% if heading | trim %>
+\par\noindent\begin{minipage}{\linewidth}
+<# The link is written here rather than concatenated into `heading` by the
+   caller. Jinja's string literals process `\n` and `\t`, so a LaTeX command
+   built in one loses its backslash -- `\normalfont` came out as a newline
+   followed by `ormalfont`, and printed that way on the page. Backslashes
+   belong in template text, where they are literal. #>
+<% if target %>
+\roleentry{ << heading >> \hspace{4pt}{\small\normalfont\href{<< target >>}{(<< target_label >>)}} }{ << period >> }
+<% else %>
+\roleentry{ << heading >> }{ << period >> }
+<% endif %>
+<% if bullets %>
 \begin{itemize}
-<% for bullet in item['bullets'] %>
+<% for bullet in bullets %>
+<% if bullet | trim %>
   \item {\small << bullet | tex >> }
+<% endif %>
 <% endfor %>
 \end{itemize}
 <% endif %>
+\end{minipage}
 \vspace{5pt}
+<% endif %>
+<% endmacro %>
+
+<% if experience %>
+\section*{ << labels['experience'] | tex >> }
+<% for item in experience %>
+<< entry(item['role'] | tex, item['period'] | tex, item['bullets']) >>
 <% endfor %>
 <% endif %>
 
 <% if projects %>
 \section*{ << labels['projects'] | tex >> }
 <% for item in projects %>
-<% if item['link'] %>
-\roleentry{ << item['name'] | tex >> \hspace{4pt}{\small\normalfont\href{<< item['link'] | url >>}{(<< labels['view'] | tex >>)}} }{ << item['period'] | tex >> }
-<% else %>
-\roleentry{ << item['name'] | tex >> }{ << item['period'] | tex >> }
-<% endif %>
-<% if item['bullets'] %>
-\begin{itemize}
-<% for bullet in item['bullets'] %>
-  \item {\small << bullet | tex >> }
-<% endfor %>
-\end{itemize}
-<% endif %>
-\vspace{5pt}
+<# The link is checked after filtering, not before. `link` refuses anything
+   that is not a web address, so a project whose link field holds "em breve"
+   used to print "(Ver projeto)" over an empty \href -- a control that looks
+   clickable and goes nowhere. #>
+<% set target = item['link'] | link %>
+<< entry(
+     item['name'] | tex,
+     item['period'] | tex,
+     item['bullets'],
+     target,
+     labels['view'] | tex,
+   ) >>
 <% endfor %>
 <% endif %>
 

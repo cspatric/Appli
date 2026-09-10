@@ -23,7 +23,7 @@ from ...config import Settings
 from ...domain.models import ResumeContent
 from ...domain.ports import ProfileReader, ResumeModelReader
 from ...domain.resume_templates import template_of
-from .escaping import escape, escape_url
+from .escaping import escape, escape_url, mailto_url, short_label, tel_url, web_url
 
 
 class LatexRenderer:
@@ -71,6 +71,15 @@ class LatexRenderer:
         )
         self._jinja.filters['tex'] = escape
         self._jinja.filters['url'] = escape_url
+        # The three kinds of link a resume carries. Each answers an empty
+        # string for a value it cannot vouch for, and `_contact.tex.j2` prints
+        # plain text when it gets one: a dead `\href` looks clickable and goes
+        # nowhere, which is worse than no link at all.
+        self._jinja.filters['link'] = web_url
+        # The label a reader sees, as opposed to the target a click follows.
+        self._jinja.filters['short'] = short_label
+        self._jinja.filters['mailto'] = mailto_url
+        self._jinja.filters['tel'] = tel_url
 
     def render(
         self,

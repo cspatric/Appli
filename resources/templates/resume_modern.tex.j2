@@ -10,6 +10,7 @@
 
     See `resume_body.tex.j2` for the part all three templates share.
 #>
+<% import '_contact.tex.j2' as contact %>
 \documentclass[11pt,a4paper]{article}
 
 \usepackage{lmodern}
@@ -64,10 +65,10 @@
 {\Huge\bfseries << header['name'] | tex >>}\par\vspace{2pt}
 {\large\color{accent} << title | tex >>}\par\vspace{5pt}
 {\small\color{muted}
-  \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> } \textbar{}
-  \href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> } \textbar{}
-  \href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> } \textbar{}
-  << header['email'] | tex >> \textbar{} << header['phone'] | tex >>
+  << contact.site(header['website']) >> \textbar{}
+  << contact.site(header['linkedin']) >> \textbar{}
+  << contact.site(header['github']) >> \textbar{}
+  << contact.mail(header['email']) >> \textbar{} << contact.phone(header['phone']) >>
 }\par
 \vspace{4pt}
 {\color{accent}\rule{\textwidth}{1.2pt}}

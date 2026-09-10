@@ -1,0 +1,53 @@
+<# The contact line's three kinds of link, written once.
+
+   Every layout prints an email, a phone number and two or three addresses, and
+   every one of them needs the same two-line decision: link it if the value is
+   one, print it plainly if it is not. Five copies of that decision is four
+   places for it to be got wrong, and it was already wrong in all five -- the
+   email and the phone were printed as text, so a reader had to retype an
+   address into their mail client and a number into a keypad.
+
+   Each macro prints nothing at all for an empty field, so a layout can list
+   every contact line it supports and a profile that filled in three of them
+   still gets a tidy header. The separators stay in the layouts, because where
+   a bar or a bullet goes between two of these is a question about that
+   layout's geometry.
+
+   The `-%>` and `<%-` are load bearing: Jinja keeps the newline after a macro
+   call otherwise, and a stray newline inside a LaTeX header line becomes a
+   paragraph break. #>
+
+<# One email address, clickable. #>
+<% macro mail(address) -%>
+<%- if address | mailto -%>
+\href{<< address | mailto >>}{<< address | tex >>}
+<%- elif address -%>
+<< address | tex >>
+<%- endif -%>
+<%- endmacro %>
+
+<# One phone number, dialable. On a phone or a laptop with a softphone this is
+   one tap; on paper it is exactly the text it always was. #>
+<% macro phone(number) -%>
+<%- if number | tel -%>
+\href{<< number | tel >>}{<< number | tex >>}
+<%- elif number -%>
+<< number | tex >>
+<%- endif -%>
+<%- endmacro %>
+
+<# One address. Two different strings: the target a click follows is the whole
+   address, and the label a reader sees is that address without its scheme, its
+   `www.` or its trailing slash. Nobody types a resume's URL, and the header is
+   the line on the page competing hardest for width -- see `short_label`.
+
+   The label falls back to the raw field when the value is not a URL at all, so
+   a profile with `meu portfólio` in the website box prints that rather than
+   nothing. #>
+<% macro site(address) -%>
+<%- if address | link -%>
+\href{<< address | link >>}{<< address | short | tex >>}
+<%- elif address -%>
+<< address | tex >>
+<%- endif -%>
+<%- endmacro %>

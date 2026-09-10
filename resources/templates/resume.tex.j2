@@ -33,6 +33,7 @@
     holds.
 
 #>
+<% import '_contact.tex.j2' as contact %>
 \documentclass[11pt,a4paper]{article}
 
 % Latin Modern instead of Computer Modern: the glyphs are practically the
@@ -49,6 +50,8 @@
 \usepackage[hidelinks]{hyperref}
 \usepackage{ragged2e}
 \usepackage{needspace}
+% For \fitline below: the only thing graphicx is here for.
+\usepackage{graphicx}
 
 \pagestyle{empty}
 \setlength{\parindent}{0pt}
@@ -80,6 +83,23 @@
 }
 
 % Role line: what was done on the left, when on the right.
+% One line that is always one line.
+%
+% The contact row carries up to five fields and has to fit on a single line --
+% the header is the name, the headline and this, and a third line of it is what
+% this macro exists to prevent. Measured first: if it fits it is set as it is,
+% and only what does not fit is scaled down. `\resizebox` alone would also
+% scale a short row *up*, which would print a two-field header in giant type.
+\newsavebox{\fitbox}
+\newcommand{\fitline}[1]{%
+  \sbox{\fitbox}{#1}%
+  \ifdim\wd\fitbox>\linewidth
+    \resizebox{\linewidth}{!}{\usebox{\fitbox}}%
+  \else
+    \usebox{\fitbox}%
+  \fi
+}
+
 \newcommand{\roleentry}[2]{%
   \needspace{3\baselineskip}%
   \tworows{\textbf{#1}}{#2}%
@@ -88,10 +108,36 @@
 
 \begin{document}
 
+<# The header is the name, the headline, and one line of contacts -- two lines
+   under the name, never three.
+
+   It used to be two fixed rows of three fields with bars written between them,
+   which failed in both directions: a profile missing its website printed a
+   dangling `| |`, and a long headline next to a full LinkedIn URL wrapped the
+   row onto a third and fourth line. Now the pieces that exist are collected and
+   the separator is drawn *between* them, so an empty field takes no space and
+   leaves no bar behind. #>
+<% set pieces = [] %>
+<% for piece in [
+     contact.site(header['website']),
+     contact.site(header['linkedin']),
+     contact.site(header['github']),
+     contact.mail(header['email']),
+     contact.phone(header['phone']),
+   ] %>
+<% if piece | trim %><% set _ = pieces.append(piece | trim) %><% endif %>
+<% endfor %>
 {\centering
   {\Huge << header['name'] | tex >>}\par\vspace{4pt}
-  {\small << title | tex >> \textbar{} \href{<< ('https://' ~ header['website']) | url >>}{ << header['website'] | tex >> } \textbar{} \href{<< ('https://' ~ header['linkedin']) | url >>}{ << header['linkedin'] | tex >> }}\par
-  {\small << header['phone'] | tex >> \textbar{} << header['email'] | tex >> \textbar{} \href{<< ('https://' ~ header['github']) | url >>}{ << header['github'] | tex >> }}\par
+<% if title | trim %>
+  {\small << title | tex >>}\par
+<% endif %>
+<% if pieces %>
+<# `\footnotesize`, not `\small`: this is one line by design and it carries up
+   to five fields. At `\small` a full set wrapped onto a second, which is the
+   third line of a header that is supposed to have two. #>
+  \fitline{\footnotesize << pieces | join(' \\textbar{} ') >>}\par
+<% endif %>
 }
 
 \vspace{10pt}

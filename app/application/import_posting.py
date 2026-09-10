@@ -149,7 +149,7 @@ class ImportPosting:
 
         if len(posting) < MIN_POSTING_CHARACTERS:
             raise NotAJobPosting(
-                'There is too little text on that page for a job advert — it is '
+                'There is too little text on that page for a job advert, it is '
                 'usually a login, a captcha or a list of openings. '
                 'Paste the posting text instead.'
             )

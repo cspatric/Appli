@@ -35,6 +35,7 @@ import logging
 from dataclasses import replace
 from typing import Any
 
+from ..domain.house_style import plain_tree
 from ..domain.ports import UsageLedger
 from ..domain.resume_schema import translation_schema
 from ..infrastructure.llm.chain import ProviderChain
@@ -117,7 +118,10 @@ class Translator:
         if translated is None:
             return payload
 
-        return _rebuild(payload, dict(zip(paths, translated, strict=True)), ())
+        # Through the same door as every other model answer. A translation is
+        # prose a model wrote, and the one that writes it never saw the prompt
+        # that forbids the dash.
+        return plain_tree(_rebuild(payload, dict(zip(paths, translated, strict=True)), ()))
 
     def strings(
         self,

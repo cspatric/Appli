@@ -60,6 +60,7 @@ from langgraph.graph import END, START, StateGraph
 from opentelemetry import trace
 
 from ..domain.errors import MalformedContent, NotAJobPosting
+from ..domain.house_style import HOUSE_STYLE
 from ..domain.models import FidelityFinding, ResumeContent
 from ..domain.ports import FidelityChecker, ProfileReader, UsageLedger
 from ..domain.resume_schema import posting_gate_schema, resume_schema
@@ -513,6 +514,8 @@ about character -- "passionate", "detail-oriented", "team player", "hard-working
 say nothing a reader can check, every candidate writes them, and they cost the
 space a fact would have used.
 
+{HOUSE_STYLE}
+
 SKILLS. Order the families the way the posting asks for them, most wanted first,
 and order the technologies inside each family the same way. Only what is in
 AVAILABLE SKILLS may appear. Do not drop a family merely because the posting did
@@ -534,7 +537,7 @@ asked for and is read around the finished page rather than printed on it:
 8. `strengths`: up to four things the material already covers that this posting
    asks for. One thing each, at most twelve words.
 9. `gaps`: EVERY named thing the posting asks for that the material does not
-   show — each tool, platform, certification and integration separately, up to
+   show, each tool, platform, certification and integration separately, up to
    twelve. A posting naming ten tools has ten gaps, not two. Do not stop early:
    a short list reads as "you are nearly there", which is a lie when the posting
    names a dozen, and an empty one tells somebody there is nothing to learn.
@@ -543,7 +546,7 @@ asked for and is read around the finished page rather than printed on it:
 10. `coverage`: four to six areas this posting is really about, each scored for
     how hard the posting leans on it and how much the material shows of it.
 11. `odds`: the chance out of a hundred that this application is called for an
-    interview. Not `match_score` in percent — that one is about the page, this
+    interview. Not `match_score` in percent, that one is about the page, this
     one is about the pile it lands on: the must-haves that are missing, the
     seniority distance, and how many people clear the bar for a posting like
     this. Say the honest number, including when it is low.

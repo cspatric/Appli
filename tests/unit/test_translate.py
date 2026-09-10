@@ -99,7 +99,9 @@ class TestWhatComesBack:
         translated = Translator(StubChain()).payload(RESUME, into='pt', source='en')
 
         assert translated['summary'] == 'BUILT SERVICES IN PYTHON.'
-        assert translated['experience'][0]['period'] == 'Mar 2025 – Present'
+        # The en dash comes out on the way back, like every other one: a
+        # period is a range, so it keeps a hyphen rather than becoming a comma.
+        assert translated['experience'][0]['period'] == 'Mar 2025 - Present'
         assert translated['projects'][0]['link'] == 'https://example.dev'
         assert translated['skills'][0]['technologies'] == 'Python (FastAPI), Go'
 

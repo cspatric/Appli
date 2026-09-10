@@ -366,6 +366,21 @@ class Settings:
         default_factory=lambda: _integer('SCRAPE_MAX_CHARACTERS', 20000)
     )
 
+    #: How many pages may be open at the same moment, per process.
+    #:
+    #: A browser is started per fetch, and a Chromium is a few hundred megabytes
+    #: of resident memory. Nothing used to bound how many ran at once: the API
+    #: serves requests on threads, so a burst of people pasting links was a burst
+    #: of browsers, and the ceiling was whatever the container had before the
+    #: kernel picked a process to kill.
+    #:
+    #: Four, against eight request threads: half the server can be opening pages
+    #: and the other half is still answering the polling of everybody waiting on
+    #: a generation. Past this a fetch waits for a slot rather than being
+    #: refused, because waiting twenty seconds for a link is a normal experience
+    #: and being told to paste the text is not.
+    scrape_concurrency: int = field(default_factory=lambda: _integer('SCRAPE_CONCURRENCY', 4))
+
     #: A Playwright channel (`chrome`, `msedge`) instead of its bundled build.
     #: Useful where the image already has a browser and downloading a second one
     #: is 400 MB of nothing.
@@ -483,6 +498,57 @@ class Settings:
         default_factory=lambda: Path(
             _text('APPMAX_INSTALLATION', str(ROOT / 'data' / 'appmax-installation.json'))
         )
+    )
+
+    # --- Mercado Pago ---------------------------------------------------------
+    #
+    # The transparent checkout: Pix and cards charged from this server, with the
+    # card tokenised in the browser by Mercado Pago's own script. Two keys, both
+    # copied out of the same panel page, and the pairing is the thing to get
+    # right -- a test public key with a production access token tokenises fine
+    # and fails at the charge with a message about the token, which sends
+    # whoever reads it looking in the wrong place.
+
+    #: Publishable, and served to the browser. Starts ``TEST-`` on the test
+    #: pair and ``APP_USR-`` on the production one.
+    mercadopago_public_key: str = field(
+        default_factory=lambda: _text('MERCADOPAGO_PUBLIC_KEY')
+    )
+
+    #: Secret. Charges money, and never leaves this process.
+    mercadopago_access_token: str = field(
+        default_factory=lambda: _text('MERCADOPAGO_ACCESS_TOKEN')
+    )
+
+    #: Signs the webhooks. Mercado Pago generates it when the notification URL
+    #: is saved in the panel, and it is shown once. Empty means every webhook is
+    #: rejected as unsigned -- see ``mercadopago_routes.py`` for why that is the
+    #: safe direction to fail in when the poll is a second way in.
+    mercadopago_webhook_secret: str = field(
+        default_factory=lambda: _text('MERCADOPAGO_WEBHOOK_SECRET')
+    )
+
+    #: Told to Mercado Pago on every charge, so a payment notifies this
+    #: deployment and not whichever one was configured in the panel last.
+    #: Derived from ``PUBLIC_URL`` when it is not set, and empty on a laptop --
+    #: an unroutable notification URL is a payment that never notifies.
+    mercadopago_webhook_url: str = field(
+        default_factory=lambda: _text('MERCADOPAGO_WEBHOOK_URL')
+    )
+
+    mercadopago_api_base: str = field(
+        default_factory=lambda: _text(
+            'MERCADOPAGO_API_BASE', 'https://api.mercadopago.com'
+        ).rstrip('/')
+    )
+
+    #: A payment call is a person waiting at a checkout, not a model thinking.
+    mercadopago_timeout: int = field(default_factory=lambda: _integer('MERCADOPAGO_TIMEOUT', 30))
+
+    #: Which provider charges: ``mercadopago``, ``appmax``, ``none``, or unset
+    #: for whichever one has credentials. See ``payments/factory.py``.
+    payment_gateway: str = field(
+        default_factory=lambda: _text('PAYMENT_GATEWAY').strip().lower()
     )
 
     #: A bearer token Prometheus has to present to scrape ``/metrics``.
@@ -619,6 +685,38 @@ class Settings:
     @property
     def appmax_sandbox(self) -> bool:
         return self.appmax_environment != 'production'
+
+    @property
+    def mercadopago_configured(self) -> bool:
+        """Enough to charge: the secret key. The public one only tokenises."""
+        return bool(self.mercadopago_access_token)
+
+    @property
+    def mercadopago_test_mode(self) -> bool:
+        """Their test credentials are marked in the key itself, not in a flag.
+
+        Worth surfacing rather than inferring at the call site: it is the one
+        thing that decides whether an approved payment moved money, and a
+        deployment that has quietly stayed on the test pair looks exactly like
+        one that is working.
+        """
+        return self.mercadopago_access_token.startswith('TEST-')
+
+    def resolved_webhook_url(self) -> str:
+        """Where Mercado Pago should post, spelled out or derived from the site.
+
+        Derived rather than required, because there is only one sensible answer
+        and asking for it twice is one more thing to get out of step with the
+        route. Only ever https -- Mercado Pago will not call a plain-http
+        endpoint, and a laptop with no public URL gets an empty string and no
+        notifications, which is what polling is for.
+        """
+        if self.mercadopago_webhook_url:
+            return self.mercadopago_webhook_url
+
+        base = self.public_url.rstrip('/')
+
+        return f'{base}/mercadopago/webhook' if base.startswith('https://') else ''
 
     def bedrock_models(self) -> dict[str, str]:
         return {'claude': self.bedrock_claude_model, 'nova': self.bedrock_nova_model}

@@ -134,6 +134,14 @@ def create_app(settings: Settings | None = None) -> Flask:
 
         app.register_blueprint(appmax_blueprint)
 
+    # Mercado Pago calls one route. Published only when a webhook secret
+    # exists, because without one the handler rejects every notification --
+    # publishing it anyway would be an endpoint whose entire behaviour is 401.
+    if services.settings.mercadopago_webhook_secret:
+        from .presentation.http.mercadopago_routes import blueprint as mercadopago_blueprint
+
+        app.register_blueprint(mercadopago_blueprint)
+
     app.register_blueprint(spa_blueprint(services.settings.frontend))
     app.register_blueprint(docs_blueprint(
         title=API_TITLE, version=API_VERSION, description=API_DESCRIPTION

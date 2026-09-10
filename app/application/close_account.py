@@ -77,6 +77,17 @@ class PhotoBin(Protocol):
     def forget(self, owner: str | None) -> int: ...
 
 
+class GrantBin(Protocol):
+    """The half of the grant schedule this use case needs.
+
+    A closed account must not keep a promise of credits: the row points at a
+    `users` id that is about to stop meaning anybody, and a schedule that
+    outlives its owner is a monthly grant looking for somewhere to go.
+    """
+
+    def forget(self, owner: str) -> int: ...
+
+
 class ResetStore(Protocol):
     """The half of the password-reset store this use case needs.
 
@@ -99,6 +110,7 @@ class ClosedAccount:
     insights: int = 0
     profile_rows: int = 0
     photos: int = 0
+    grants: int = 0
 
 
 class CloseAccount:
@@ -114,6 +126,7 @@ class CloseAccount:
         profile: ProfileWriter,
         resets: ResetStore,
         photos: PhotoBin,
+        grants: GrantBin,
     ) -> None:
         self._repository = repository
         self._ledger = ledger
@@ -123,6 +136,7 @@ class CloseAccount:
         self._profile = profile
         self._resets = resets
         self._photos = photos
+        self._grants = grants
 
     def __call__(self, owner: str) -> ClosedAccount:
         closed = ClosedAccount(
@@ -133,6 +147,7 @@ class CloseAccount:
             insights=self._insights.forget(owner),
             profile_rows=self._profile.forget(owner),
             photos=self._photos.forget(owner),
+            grants=self._grants.forget(owner),
         )
         self._resets.forget(owner)
 

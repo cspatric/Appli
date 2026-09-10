@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from ..domain.errors import PaymentFailed
+from ..domain.payments import PaymentGateway
 from ..domain.plans import Plan
 from ..infrastructure.payments.appmax import AppmaxClient
 from ..infrastructure.persistence.postgres_purchases import PostgresPurchases
@@ -51,16 +52,43 @@ class StartedPurchase:
 class Purchases:
     """The credit side of buying a plan."""
 
-    def __init__(self, billing: Billing, payments: AppmaxClient, store: PostgresPurchases) -> None:
+    def __init__(
+        self,
+        billing: Billing,
+        payments: AppmaxClient,
+        store: PostgresPurchases,
+        gateway: PaymentGateway | None = None,
+    ) -> None:
         self._billing = billing
         self._payments = payments
         self._store = store
+        # Whoever charges on this deployment, which is not necessarily Appmax.
+        # Held only to answer "does this instance take money at all" -- see
+        # `start`, where getting that question wrong gives the product away.
+        self._gateway = gateway
 
     def start(self, *, owner: str, email: str, plan: Plan) -> StartedPurchase:
-        """Send somebody to a checkout, or hand the credits over in demo mode."""
-        if not self._payments.is_available():
-            # No merchant credentials: this is a demo, and it says so rather than
-            # letting anyone believe a card was charged.
+        """Send somebody to a hosted checkout, or hand the credits over in demo mode.
+
+        The hosted link is Appmax's, and only Appmax's. Everything else about
+        selling a plan moved to ``POST /api/checkout``, which charges in the
+        page through whichever provider is configured; this endpoint is what is
+        left of the older journey.
+
+        **Which provider is asked whether this is a demo matters more than it
+        looks.** It used to ask Appmax, and the answer decided whether to grant
+        the plan for free. On a deployment charging through Mercado Pago --
+        Appmax unconfigured, because its application is still under review --
+        that made this a signed-in endpoint that handed out any plan to anybody
+        who called it. So the question goes to the gateway: an instance that
+        charges *at all* never gives credits away here, even when this
+        particular journey cannot serve it.
+        """
+        charging = self._gateway.is_available() if self._gateway else self._payments.is_available()
+
+        if not charging:
+            # Nothing is configured anywhere: this is a demo, and it says so
+            # rather than letting anyone believe a card was charged.
             balance = self._billing.fulfil(owner, plan)
 
             return StartedPurchase(
@@ -69,6 +97,14 @@ class Purchases:
                 balance=balance,
                 status='fulfilled',
                 message='Credits released without charge: no payment method is configured.',
+            )
+
+        if not self._payments.is_available():
+            # Something charges, but not through a hosted link. Refused rather
+            # than fulfilled, and the message names the endpoint that works.
+            raise PaymentFailed(
+                'This deployment does not offer a hosted checkout. '
+                'Open the payment with POST /api/checkout instead.'
             )
 
         try:

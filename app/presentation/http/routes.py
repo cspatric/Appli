@@ -34,6 +34,7 @@ from ...domain.errors import (
     NotAJobPosting,
     PageUnreachable,
     PaymentFailed,
+    PaymentUnavailable,
 )
 from ...domain.models import ResumeStatus
 from ...domain.photos import MAX_BYTES as MAX_PHOTO_BYTES
@@ -46,6 +47,7 @@ from ...domain.resume_templates import DEFAULT_TEMPLATE
 from .openapi import document
 from .schemas import (
     AccountClosed,
+    CheckoutClosed,
     CheckoutRequest,
     CheckoutResponse,
     CheckoutStatus,
@@ -58,6 +60,7 @@ from .schemas import (
     InvitedModel,
     JobInsightModel,
     Liveness,
+    PaymentConfig,
     PlanList,
     PlanModel,
     PostingImportRequest,
@@ -886,12 +889,35 @@ def list_plans() -> Any:
                 price_per_resume_cents=round(plan.price_per_resume_cents, 2),
                 blurb=plan.blurb,
                 recurring=plan.recurring,
+                months=plan.months,
+                instalment_cents=round(plan.instalment_cents, 2),
+                total_credits=plan.total_credits,
                 highlighted=plan.highlighted,
             )
             for plan in PLANS
         ],
         credits_per_resume=CREDITS_PER_RESUME,
+        payment=_payment_config(),
     ).model_dump())
+
+
+def _payment_config() -> PaymentConfig:
+    """What the checkout page is allowed to know about the provider.
+
+    Read from the gateway rather than from the settings, so a provider that is
+    half-configured -- a public key with no secret one behind it -- reports no
+    card rather than a card form that tokenises and then cannot charge.
+    """
+    pieces = services()
+    browser = pieces.gateway.browser_config()
+    charging = pieces.gateway.name if pieces.gateway.is_available() else ''
+
+    return PaymentConfig(
+        provider=browser.get('provider', '') or charging,
+        public_key=browser.get('public_key', ''),
+        card_enabled=bool(browser.get('public_key')),
+        test_mode=pieces.settings.mercadopago_test_mode,
+    )
 
 
 @blueprint.get('/api/credits')
@@ -1033,8 +1059,8 @@ def purchase() -> Any:
     string and an expiry, and the buyer never leaves the page. Poll
     `/api/checkout/{purchase_id}` while they pay.
 
-    **Card** is charged here too, from the token Appmax JS produced in the
-    browser: the answer is `paid` or `refused` and the buyer never leaves. The
+    **Card** is charged here too, from the token the provider SDK produced in
+    the browser: the answer is `paid` or `refused` and the buyer never leaves. The
     card number never reaches this server — the page sends the pan and the CVV
     straight to the provider and posts back only a single-use token.
 
@@ -1073,23 +1099,23 @@ def open_checkout() -> Any:
         email=payload.email or identity.get('email', ''),
         phone=payload.phone,
         document=payload.document,
-        # What Appmax JS saw, when the page sent it. The provider requires the
-        # buyer's address for its fraud score, and behind a proxy the connecting
-        # address is the proxy's -- so the browser's reading wins, and the
-        # connection is the fallback for a client that did not run the script.
+        # What the page saw, when it sent it. The provider scores the buyer's
+        # address, and behind a proxy the connecting address is the proxy's --
+        # so the browser's reading wins, and the connection is the fallback for
+        # a client that did not run the script.
         ip=payload.ip.strip() or _buyer_ip(),
     )
 
     if not buyer.digits_document:
-        # Appmax asks for it on both paths -- the card payment carries the
-        # holder's document -- and a checkout opened without one fails at the
-        # provider with a message written for an operator rather than a buyer.
+        # Both providers ask for it on both paths, and a checkout opened
+        # without one fails at the provider with a message written for an
+        # operator rather than for a buyer.
         return _fail('This payment needs the buyer\'s CPF.', 422)
 
     if payload.method == 'card' and not payload.card_token.strip():
         return _fail(
-            'This card was not tokenised. The page has to run Appmax JS and send the '
-            'token it produces.',
+            'This card was not tokenised. The page has to run the provider SDK and '
+            'send the token it produces.',
             422,
         )
 
@@ -1099,12 +1125,40 @@ def open_checkout() -> Any:
             plan=plan,
             method=payload.method,
             buyer=buyer,
-            card=Card(token=payload.card_token, installments=payload.installments),
+            card=Card(
+                token=payload.card_token,
+                installments=payload.installments,
+                method=payload.card_method,
+                issuer=payload.card_issuer,
+                device_id=payload.device_id,
+            ),
         )
-    except PaymentFailed as failure:
-        log.warning('Could not open a %s checkout for %s: %s', payload.method, plan.code, failure)
+    except PaymentUnavailable as failure:
+        # The provider could not be reached, or was and answered 429 or 5xx.
+        # Waiting helps, so the buyer is told to wait.
+        log.warning('The provider was unavailable for %s of %s: %s', payload.method, plan.code, failure)
 
         return _fail('Could not open the payment right now. Try again in a few minutes.', 502)
+    except PaymentFailed as failure:
+        # The provider refused, and asking again in a minute will not change
+        # that: an expired token, a card it will not take, a malformed body.
+        #
+        # Caught *after* `PaymentUnavailable`, which is a subclass of this. The
+        # two were one handler and both answered "try again in a few minutes",
+        # which is the wrong sentence for the commonest case by far -- a card
+        # the provider would not accept -- and sends somebody to wait instead
+        # of to check the number. The domain draws this line deliberately; see
+        # `domain/errors.py`.
+        log.warning('The provider refused a %s for %s: %s', payload.method, plan.code, failure)
+
+        return _fail(
+            'The payment was refused. Nothing was charged — check the details '
+            'and try again, or pay by Pix.'
+            if payload.method == 'card'
+            else 'Could not open the payment. Nothing was charged — try again, '
+                 'or use another method.',
+            422,
+        )
 
     return jsonify(CheckoutResponse(
         purchase_id=checkout.purchase_id,
@@ -1145,6 +1199,40 @@ def checkout_status(purchase_id: UUID) -> Any:
     return jsonify(CheckoutStatus.model_validate(
         pieces.checkout.status(owner, str(purchase_id))
     ).model_dump())
+
+
+@blueprint.delete('/api/checkout/<uuid:purchase_id>')
+@login_required
+@document(
+    summary='Call off a payment nobody made',
+    description="""
+    For a buyer who opened a Pix and then changed their mind — switched to a
+    card, or closed the page. The charge is cancelled at the provider and the
+    purchase is closed here.
+
+    It matters because an abandoned Pix stays payable. A QR code still sitting
+    in somebody's banking app can be paid a day later, after they already paid
+    by card: two payments for one plan, the second arriving with nothing
+    waiting for it.
+
+    Answers 200 either way. `cancelled` says this call closed it; `kept` says
+    there was nothing to close — already paid, already closed, or not this
+    account's. Nothing here is worth failing a request over, and a payment
+    that arrived in the meantime stays paid.
+    """,
+    tags=['billing'],
+    responses={200: CheckoutClosed, 401: ErrorResponse},
+)
+def close_checkout(purchase_id: UUID) -> Any:
+    pieces = services()
+    owner = current_owner()
+
+    if owner is None:
+        return jsonify(CheckoutClosed(status='kept').model_dump())
+
+    cancelled = pieces.checkout.abandon(owner, str(purchase_id))
+
+    return jsonify(CheckoutClosed(status='cancelled' if cancelled else 'kept').model_dump())
 
 
 def _buyer_ip() -> str:

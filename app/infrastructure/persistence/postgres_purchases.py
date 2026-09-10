@@ -130,6 +130,30 @@ class PostgresPurchases:
 
         return self._to_purchase(row) if row else None
 
+    def by_public(self, public_id: str) -> Purchase | None:
+        """One purchase by its public id, with no owner to check it against.
+
+        The owner is deliberately absent, and this is the only lookup where it
+        is. A webhook arrives with no session on it, so there is nobody to scope
+        the query to -- but the id did not come from the caller either: it came
+        from the provider, quoting back a uuid this server generated and sent it
+        when the charge was opened. Guessing one is guessing a uuid4.
+
+        Never reachable from a request that carries a user. ``find_public`` is
+        the one the page polls with, and it takes an owner.
+        """
+        try:
+            wanted = UUID(str(public_id))
+        except (ValueError, AttributeError, TypeError):
+            return None
+
+        with self._db.connect() as connection:
+            row = connection.execute(
+                'SELECT * FROM purchases WHERE public_id = %s', (str(wanted),)
+            ).fetchone()
+
+        return self._to_purchase(row) if row else None
+
     def find(self, purchase_id: int, owner: str) -> Purchase | None:
         with self._db.connect() as connection:
             row = connection.execute(
@@ -188,6 +212,50 @@ class PostgresPurchases:
                   AND NOT EXISTS (SELECT 1 FROM purchases WHERE order_id = %s)
                 """,
                 (str(order_id), purchase_id, str(order_id)),
+            ).rowcount
+
+        return changed == 1
+
+    def reference(self, purchase_id: int, order_id: str) -> bool:
+        """Write down what the provider called this payment, without paying it.
+
+        Separate from ``settle`` because the order of events differs by
+        provider. Mercado Pago is told this row's own id and answers with its
+        payment id, so the row exists first and learns the reference second;
+        Appmax hands over an order id before there is anything to charge, and
+        the row is written with it already in hand.
+
+        Guarded on the row still awaiting payment, so a webhook that settles
+        between the charge and this write cannot be overwritten back to
+        unpaid -- the same reason ``settle`` is a conditional UPDATE.
+        """
+        with self._db.connect() as connection:
+            changed = connection.execute(
+                """
+                UPDATE purchases SET order_id = %s
+                WHERE id = %s AND status = 'awaiting_payment' AND order_id IS NULL
+                """,
+                (str(order_id), purchase_id),
+            ).rowcount
+
+        return changed == 1
+
+    def abandon(self, purchase_id: int, owner: str) -> bool:
+        """Close a purchase nobody is going to pay. True if this call closed it.
+
+        Scoped to the owner because this one *is* reachable from a request
+        that carries a user -- somebody switching payment method, or closing
+        the page. Guarded on ``awaiting_payment`` so a payment that arrived
+        between the buyer changing their mind and this landing is not thrown
+        away: money that came in stays paid.
+        """
+        with self._db.connect() as connection:
+            changed = connection.execute(
+                """
+                UPDATE purchases SET status = 'abandoned'
+                WHERE id = %s AND owner = %s AND status = 'awaiting_payment'
+                """,
+                (purchase_id, owner),
             ).rowcount
 
         return changed == 1

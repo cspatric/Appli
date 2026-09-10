@@ -25,7 +25,7 @@ import logging
 from ..domain.errors import InsufficientCredits
 from ..domain.models import CreditReason
 from ..domain.plans import WELCOME_CREDITS, Plan
-from ..domain.ports import CreditLedger, ReferralStore
+from ..domain.ports import CreditLedger, GrantStore, ReferralStore
 from ..domain.referrals import REFERRAL_REWARD_CREDITS
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ class Billing:
         self,
         ledger: CreditLedger,
         referrals: ReferralStore | None = None,
+        grants: GrantStore | None = None,
         *,
         enabled: bool,
     ) -> None:
@@ -57,6 +58,7 @@ class Billing:
         # suite, most unit tests -- do not have to carry a referral store to
         # grant a credit.
         self._referrals = referrals
+        self._grants = grants
         self._enabled = enabled
 
     @property
@@ -71,6 +73,8 @@ class Billing:
     def balance(self, owner: str | None) -> int | None:
         if not self._enabled or owner is None:
             return None
+
+        self.release_due(owner)
 
         return self._ledger.balance(owner)
 
@@ -114,6 +118,11 @@ class Billing:
         if not self._enabled or owner is None:
             return
 
+        # Before the refusal, not after: a month that came due this morning is
+        # a credit this person has, and telling them to buy more while holding
+        # it would be the worst version of this feature.
+        self.release_due(owner)
+
         balance = self._ledger.balance(owner)
 
         if balance < CREDITS_PER_RESUME:
@@ -132,9 +141,41 @@ class Billing:
             owner, plan.credits, CreditReason.PURCHASE, f'Plano {plan.name}'
         )
 
+        # A plan that delivers over a year hands over the first month at the
+        # till and promises the rest. `months - 1`, because the one just granted
+        # is one of the twelve -- and nothing is written for a plan that owes
+        # nothing, so a one-off purchase leaves no schedule behind.
+        if self._grants is not None and plan.months > 1:
+            self._grants.open(owner, plan.code, plan.credits, plan.months - 1)
+
         self._reward_referrer(owner)
 
         return balance
+
+    def release_due(self, owner: str | None) -> None:
+        """Hand over every month this account has come due for.
+
+        Called before a balance is read rather than by a scheduler. Nothing runs
+        monthly: a cron would have to be deployed and running, and it would
+        credit somebody who is not there to spend it. This grants the moment the
+        number is looked at, which is the only moment it matters -- and somebody
+        who comes back after three months finds three months waiting.
+
+        Swallows its own failures for the same reason the referral reward does:
+        a schedule that cannot be read must not turn "how many credits do I
+        have" into an error page. The months stay owed and are handed over on
+        the next look.
+        """
+        if not self._enabled or owner is None or self._grants is None:
+            return
+
+        try:
+            for plan, credits in self._grants.claim_due(owner):
+                self._ledger.grant(
+                    owner, credits, CreditReason.INSTALMENT, f'Plano {plan}: mês liberado'
+                )
+        except Exception:  # noqa: BLE001 - a balance that cannot be topped up is still a balance
+            log.exception('Could not release the scheduled credits of %s', owner)
 
     def _reward_referrer(self, buyer: str) -> None:
         """Five credits to whoever invited this buyer, on their first purchase.

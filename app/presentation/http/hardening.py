@@ -79,6 +79,39 @@ APP_CSP = (
     "frame-ancestors 'self'"
 )
 
+#: The two hosts a transparent card checkout needs, and nothing else.
+#:
+#: ``sdk.mercadopago.com`` serves the script that turns a card into a token,
+#: and ``api.mercadopago.com`` is where that script posts the number. Both have
+#: to be named or ``script-src 'self'`` blocks the whole thing -- silently, in
+#: the console, at the moment somebody is trying to pay.
+#:
+#: ``www.mercadopago.com`` is the device-fingerprint script the SDK pulls in;
+#: it is what sets ``MP_DEVICE_SESSION_ID``, which measurably raises the
+#: approval rate. Nothing breaks without it, so it is listed rather than
+#: relied on.
+MERCADOPAGO_SCRIPT = ('https://sdk.mercadopago.com', 'https://www.mercadopago.com')
+MERCADOPAGO_CONNECT = ('https://api.mercadopago.com',)
+
+
+def app_csp(settings: Any) -> str:
+    """The page policy, widened only for a provider this deployment actually uses.
+
+    Built per deployment rather than written as one constant. An instance with
+    no Mercado Pago keys names none of its hosts: a policy is a list of the
+    places a page may fetch code from, and adding one "in case" is adding a
+    place an injected script may fetch code from. There is nothing to gain by
+    naming a payment provider on an instance that cannot take payments.
+    """
+    if not getattr(settings, 'mercadopago_public_key', ''):
+        return APP_CSP
+
+    return (
+        APP_CSP
+        .replace("script-src 'self'", "script-src 'self' " + ' '.join(MERCADOPAGO_SCRIPT))
+        .replace("connect-src 'self'", "connect-src 'self' " + ' '.join(MERCADOPAGO_CONNECT))
+    )
+
 #: Swagger UI and ReDoc are loaded from a CDN and both need inline script and
 #: style to boot; ReDoc also builds its search index in a blob worker. A separate
 #: policy for two documentation endpoints is better than loosening the policy
@@ -132,6 +165,11 @@ def install_hardening(app: Flask, settings: Settings) -> None:
     """Attach the CSRF check, the response headers and the cookie signature."""
     app.session_interface.digest_method = staticmethod(hashlib.sha256)  # type: ignore[attr-defined]
 
+    # Worked out once at start-up rather than per response: it is a string
+    # derived from configuration that cannot change while the process runs,
+    # and this header goes on every single reply.
+    page_policy = app_csp(settings)
+
     @app.before_request
     def check_csrf() -> Any:
         if request.method not in UNSAFE_METHODS:
@@ -168,7 +206,7 @@ def install_hardening(app: Flask, settings: Settings) -> None:
         response.headers.setdefault('Referrer-Policy', 'no-referrer')
         response.headers.setdefault(
             'Content-Security-Policy',
-            DOCS_CSP if request.endpoint in DOCS_ENDPOINTS else APP_CSP,
+            DOCS_CSP if request.endpoint in DOCS_ENDPOINTS else page_policy,
         )
 
         # Hardware this application has no business touching. Declared rather

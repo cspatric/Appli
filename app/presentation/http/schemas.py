@@ -13,11 +13,15 @@ these models are what the HTTP surface promises, and it can stay stable while
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from ...domain.documents import is_document
 from ...domain.models import CreditReason, ImportedPosting, JobInsight, Resume, ResumeContent
+from ...domain.payments import DOCUMENT_SHAPE, NAME, PHONE_DIGITS, canonical
+from ...domain.payments import EMAIL as EMAIL_SHAPE
 from ...domain.resume_templates import DEFAULT_TEMPLATE
 
 Language = Literal['pt', 'en', 'es']
@@ -245,6 +249,19 @@ class ResumeAnnotation(BaseModel):
     note: str
 
 
+class ResumeTip(BaseModel):
+    """One card of the FAQ printed above the finished page.
+
+    A question the candidate would ask before sending this application, and the
+    answer. Both halves always: the parser drops a pair with either side
+    missing, because a heading with nothing under it reads as a card that
+    failed to load.
+    """
+
+    question: str = Field(description='As the candidate would ask it, short enough to be a heading.')
+    answer: str = Field(description='Two or three sentences, naming something from this profile or posting.')
+
+
 class CoverageArea(BaseModel):
     """One axis of the radar: what the posting asks, and what the profile shows.
 
@@ -304,6 +321,26 @@ class ResumeContentModel(BaseModel):
             'generated before this existed, and on one where the model gave fewer than '
             'three usable areas — the page draws no chart rather than a triangle '
             'pretending to be a reading.'
+        ),
+    )
+    odds: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description=(
+            'The chance, out of a hundred, that this application is called for an '
+            'interview — the sentence above the résumé. A different judgement from '
+            '`match_score`, which is about how well the page answers the advert: this '
+            'one weighs the pile it lands on. Zero on a resume generated before this '
+            'existed, and the page then says nothing rather than "0%".'
+        ),
+    )
+    tips: list[ResumeTip] = Field(
+        default_factory=list,
+        description=(
+            'Four to six questions this candidate would ask before applying, answered. '
+            'Drawn as a two-column FAQ over the page. Empty on a resume generated '
+            'before this existed.'
         ),
     )
     provider: str = Field(default='', description='Which model produced this content.')
@@ -707,8 +744,66 @@ class PlanModel(BaseModel):
     price_cents: int = Field(description='In cents of BRL. Zero for the free plan.')
     price_per_resume_cents: float = Field(description='What one resume works out to on this plan.')
     blurb: str
-    recurring: bool = Field(description='Charged again every month.')
+    recurring: bool = Field(
+        description='The credits arrive over time rather than all at once.',
+    )
+    months: int = Field(
+        default=1,
+        description=(
+            'How many monthly grants this plan delivers, and how many card '
+            'instalments it is charged in. One for a plan bought and delivered at '
+            'once; twelve for the annual one.'
+        ),
+    )
+    instalment_cents: float = Field(
+        default=0,
+        description=(
+            'One instalment, in cents: `price_cents` divided by `months`. Sent '
+            'rather than divided on the page, so the number somebody is quoted '
+            'and the number the card is charged come from the same place.'
+        ),
+    )
+    total_credits: int = Field(
+        default=0,
+        description='Everything the plan eventually grants: `credits` times `months`.',
+    )
     highlighted: bool = Field(description='The one the page points at.')
+
+
+class PaymentConfig(BaseModel):
+    """What the page needs to take a card, and nothing secret.
+
+    Served with the catalogue rather than from an endpoint of its own: the page
+    that lists the plans is the page that opens the checkout, and a second
+    request to find out whether the card tab can exist is a second way for the
+    two answers to disagree.
+
+    Everything here is publishable by definition -- it is handed to every
+    browser that opens the site. The key that charges money is not in it and
+    never leaves the server.
+    """
+
+    provider: str = Field(
+        default='',
+        description=(
+            'Which provider takes the money: `mercadopago`, `appmax`, or empty when '
+            'none is configured and the checkout grants credits without charging.'
+        ),
+    )
+    public_key: str = Field(
+        default='', description='The publishable key the provider SDK is initialised with.'
+    )
+    card_enabled: bool = Field(
+        default=False,
+        description=(
+            'Whether the page can tokenise a card here. False means offer Pix alone: '
+            'a card form with no SDK behind it collects a number that cannot be charged.'
+        ),
+    )
+    test_mode: bool = Field(
+        default=False,
+        description='True on provider test credentials, where an approved payment moves no money.',
+    )
 
 
 class PlanList(BaseModel):
@@ -717,6 +812,7 @@ class PlanList(BaseModel):
     plans: list[PlanModel]
     credits_per_resume: int
     currency: str = 'BRL'
+    payment: PaymentConfig = Field(default_factory=PaymentConfig)
 
 
 class CreditEntryModel(BaseModel):
@@ -794,25 +890,79 @@ class PurchaseResult(BaseModel):
 
 
 class CheckoutRequest(BaseModel):
-    """Buying a plan, with the details the provider scores."""
+    """Buying a plan, with the details the provider scores.
 
-    plan: str = Field(description='The plan code, from /api/plans.')
+    Every field is checked here and again in the domain. That is not
+    belt-and-braces for its own sake: this layer exists to answer 422 with a
+    sentence naming the field, and ``Buyer.problems`` exists so that a caller
+    who never goes through this layer is held to the same rules. Deleting
+    either one leaves a real gap -- this one loses the message, that one
+    loses the guarantee.
+
+    What is being defended against is mostly not an attacker. It is a CPF
+    field that took letters, and every one of those reached a payment
+    provider and came back as an error written for whoever integrated the
+    API. The attacker's share is the part that says a name may not contain
+    control characters or angle brackets: this string is forwarded to a third
+    party and printed on a bank statement.
+    """
+
+    plan: str = Field(
+        description='The plan code, from /api/plans.',
+        max_length=40,
+        # A code, not a sentence. The route looks it up in a fixed catalogue,
+        # so nothing unexpected can reach a query -- this is what stops the
+        # attempt from being logged as though it were a plan name.
+        pattern=r'^[a-z0-9_-]+$',
+    )
     method: Literal['pix', 'card'] = Field(
         default='pix',
         description='Both are charged here. Neither sends the buyer anywhere else.',
     )
     name: str = Field(default='', max_length=120)
-    email: str = Field(default='', max_length=200, description='Defaults to the signed-in address.')
+    email: str = Field(default='', max_length=254, description='Defaults to the signed-in address.')
     phone: str = Field(default='', max_length=30)
-    document: str = Field(default='', max_length=20, description='CPF. Both methods ask for it.')
+    document: str = Field(
+        default='',
+        max_length=20,
+        description=(
+            'CPF or CNPJ, with or without punctuation. Both methods ask for it, and the '
+            'check digits are verified — eleven digits is not a CPF.'
+        ),
+    )
 
     card_token: str = Field(
         default='',
         max_length=200,
         description=(
-            'For `card`: the single-use token Appmax JS produced in the browser. '
+            'For `card`: the single-use token the provider SDK produced in the browser. '
             'A card number is never accepted on this endpoint — the pan and the CVV '
             'go from the page straight to the provider and never reach this server.'
+        ),
+    )
+    card_method: str = Field(
+        default='',
+        max_length=40,
+        pattern=r'^[a-z0-9_-]*$',
+        description=(
+            'The brand the SDK identified — `master`, `visa`, `elo`. Mercado Pago wants '
+            'to be told rather than to derive it, and the page already knows because it '
+            'used the same answer to draw the instalment options. Ignored by providers '
+            'that do not ask for it.'
+        ),
+    )
+    card_issuer: str = Field(
+        default='',
+        max_length=20,
+        pattern=r'^[0-9]*$',
+        description='The issuing bank id from the SDK. Numeric, and optional.',
+    )
+    device_id: str = Field(
+        default='',
+        max_length=200,
+        description=(
+            'The fingerprint the provider security script left in the page. It raises '
+            'the approval rate and costs nothing to forward; absent is not an error.'
         ),
     )
     installments: int = Field(
@@ -825,11 +975,90 @@ class CheckoutRequest(BaseModel):
         default='',
         max_length=45,
         description=(
-            'The buyer address Appmax JS reported. The provider scores it, and it '
+            'The buyer address the page reported. The provider scores it, and it '
             'is not the same as the address this request arrived from when there '
             'is a proxy in between. Falls back to the connecting address.'
         ),
     )
+
+    @field_validator('name', 'email', 'phone', 'document', 'card_token', mode='before')
+    @classmethod
+    def _trimmed(cls, value: Any) -> Any:
+        """Leading and trailing space is a paste artefact, not an answer.
+
+        Before the length limits rather than after, so `max_length` counts
+        what will actually be stored and " a@b.co " is not measured with its
+        spaces on.
+        """
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator('document')
+    @classmethod
+    def _real_document(cls, value: str) -> str:
+        """Check digits, and the shape. See ``domain/documents.py``.
+
+        The shape matters as much as the arithmetic here: the digits are
+        extracted before use, so ``12345678909'; --`` reduces to a perfectly
+        good CPF. Nothing dangerous reaches anything -- but a field whose
+        validation and whose use disagree is one that will eventually be read
+        by something that does not strip.
+        """
+        if value and (not DOCUMENT_SHAPE.fullmatch(value) or not is_document(value)):
+            raise ValueError(
+                'This CPF is not valid. Check the digits — a number that is merely '
+                'eleven digits long is not a CPF.'
+            )
+
+        return value
+
+    @field_validator('name')
+    @classmethod
+    def _real_name(cls, value: str) -> str:
+        if value and (len(canonical(value)) < 2 or not NAME.fullmatch(canonical(value))):
+            raise ValueError(
+                'This name has characters a name does not have. Letters, spaces, '
+                "apostrophes, hyphens and full stops only."
+            )
+
+        return value
+
+    @field_validator('email')
+    @classmethod
+    def _real_email(cls, value: str) -> str:
+        if value and not EMAIL_SHAPE.fullmatch(value):
+            raise ValueError('This e-mail address does not look like one.')
+
+        return value
+
+    @field_validator('phone')
+    @classmethod
+    def _real_phone(cls, value: str) -> str:
+        if value and len(re.sub(r'\D+', '', value)) not in PHONE_DIGITS:
+            raise ValueError(
+                'A Brazilian phone number has ten digits with a landline area code '
+                'and eleven with a mobile one.'
+            )
+
+        return value
+
+    @model_validator(mode='after')
+    def _card_needs_its_pieces(self) -> CheckoutRequest:
+        """A card payment that cannot be charged is refused before it is opened.
+
+        Checked as a pair rather than field by field: `card_token` is required
+        only when the method is `card`, and a token sent with `pix` is a page
+        confused about what it is doing.
+        """
+        if self.method == 'card' and not self.card_token:
+            raise ValueError(
+                'This card was not tokenised. The page has to run the provider SDK '
+                'and send the token it produces.'
+            )
+
+        if self.method == 'pix' and self.card_token:
+            raise ValueError('A Pix takes no card token.')
+
+        return self
 
 
 class CheckoutResponse(BaseModel):
@@ -857,6 +1086,18 @@ class CheckoutResponse(BaseModel):
         default='', description="The provider's own word for the order after a card charge."
     )
     message: str = ''
+
+
+class CheckoutClosed(BaseModel):
+    """What happened to a payment the buyer walked away from."""
+
+    status: Literal['cancelled', 'kept'] = Field(
+        description=(
+            '`cancelled` means the charge is dead at the provider and the purchase is '
+            'closed. `kept` means there was nothing to close — already paid, already '
+            'closed, or not this account\'s — and is not an error.'
+        )
+    )
 
 
 class CheckoutStatus(BaseModel):

@@ -1,34 +1,33 @@
-"""Taking money for a plan, two ways.
+"""Taking money for a plan, two ways, from whichever provider is configured.
 
-**Pix** is opened here: a customer, an order, and a QR code, all through the
-API. Nothing sensitive passes through this server — a Pix charge is a string and
-an image — so there is no reason to send somebody elsewhere for it, and every
-reason not to: the buyer stays on the page and the credits land while they are
-still looking at it.
+Both ways are charged here and neither sends the buyer anywhere else. **Pix**
+answers with a QR code and settles later; **card** answers with an approval or a
+refusal in the same request, from a token the browser produced. Nothing
+sensitive passes through this server either way -- a Pix charge is a string and
+an image, and a card is a token.
 
-**Card** goes to Appmax's hosted checkout, and that is deliberate. Taking a card
-number here would put this server in PCI scope to sell a PDF. The payment module
-says so at the top of the file and this respects it: the card is entered on
-Appmax's page, and what comes back is a paid order.
+This module used to know how Appmax numbers its orders. It does not any more:
+it talks to ``PaymentGateway``, and the provider's own steps live in the
+adapter behind it. What is left is the part that is actually this
+application's -- write the purchase down before charging for it, grant the
+credits exactly once, and tell the page what the buyer has to do next.
 
-The two settle differently, and that asymmetry is the reason this module is not
-shorter. A Pix order is ours from the first call, so its id is written down
-before the buyer has paid and matching the payment later is exact. A hosted link
-creates the order on Appmax's side only when somebody pays, so there is nothing
-to write down and the payment is matched afterwards, by buyer and amount. When a
-choice exists, the exact one is offered first.
+**The row comes before the charge, always.** A payment that succeeds while
+there is no record of it is money nobody can attribute to an account. It also
+buys something the old ordering could not: the row's own id is what the
+provider is told to quote back on the webhook, so a notification is matched
+exactly rather than guessed at from a buyer and an amount.
 """
 
 from __future__ import annotations
 
 import logging
-import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from ..domain.errors import PaymentFailed
-from ..domain.plans import Plan
-from ..infrastructure.payments.appmax import AppmaxClient, PixCharge
+from ..domain.payments import Buyer, CardPayment, PaymentGateway
+from ..domain.plans import Plan, find_plan
 from ..infrastructure.persistence.postgres_purchases import PostgresPurchases
 from .billing import Billing
 
@@ -36,68 +35,13 @@ log = logging.getLogger(__name__)
 
 Method = Literal['pix', 'card']
 
-#: What shows on the buyer's statement. Short because acquirers truncate it, and
-#: a name nobody recognises on a statement is a chargeback being filed.
-SOFT_DESCRIPTOR = 'APPLI'
+#: Re-exported so the routes and the tests keep one import for the two things
+#: they build. ``Card`` is the name this application has always used for the
+#: tokenised half of a card payment; the domain calls it ``CardPayment``
+#: because there it sits next to ``PixCharge`` and needed the longer noun.
+Card = CardPayment
 
-#: Order statuses that mean the money arrived. ``autorizado`` is deliberately
-#: absent: an authorisation that was never captured is not a payment, and
-#: granting credits for one gives away a resume for a hold that can be released.
-PAID_STATUSES = frozenset({'aprovado', 'approved', 'paid', 'integrado'})
-
-#: What Appmax needs a phone to look like. A buyer types it however they like.
-DIGITS = re.compile(r'\D+')
-
-
-@dataclass(frozen=True)
-class Buyer:
-    """Who is paying. Appmax scores this, so it is not decoration.
-
-    ``ip`` is the buyer's and not this server's: it feeds the anti-fraud score,
-    and sending the host's address makes every order in the country look like it
-    came from one machine.
-    """
-
-    name: str
-    email: str
-    phone: str
-    document: str
-    ip: str
-
-    @property
-    def first_name(self) -> str:
-        return self.name.split()[0] if self.name.split() else self.name
-
-    @property
-    def last_name(self) -> str:
-        parts = self.name.split()
-
-        return ' '.join(parts[1:]) if len(parts) > 1 else parts[0] if parts else ''
-
-    @property
-    def digits_phone(self) -> str:
-        return DIGITS.sub('', self.phone)
-
-    @property
-    def digits_document(self) -> str:
-        return DIGITS.sub('', self.document)
-
-
-@dataclass(frozen=True)
-class Card:
-    """A card, as this application is ever allowed to know one.
-
-    A token and the holder's name -- never a number, never a CVV. Appmax JS
-    turns the card into this in the browser, so the sensitive half goes from the
-    buyer straight to Appmax and no field here could hold it even by accident.
-    """
-
-    token: str
-    installments: int = 1
-
-    @property
-    def is_usable(self) -> bool:
-        return bool(self.token.strip())
+__all__ = ['Buyer', 'Card', 'Checkout', 'CheckoutService', 'Method']
 
 
 @dataclass(frozen=True)
@@ -110,8 +54,8 @@ class Checkout:
     credits: int
     cents: int
     method: Method
-    #: ``paid`` is the card path settling in the page. ``redirect`` is gone: the
-    #: buyer no longer leaves for a hosted page, which is the whole point of
+    #: ``paid`` is the card path settling in the page. There is no ``redirect``:
+    #: the buyer no longer leaves for a hosted page, which is the whole point of
     #: tokenising in the browser.
     status: Literal['pix_pending', 'paid', 'refused', 'fulfilled']
 
@@ -121,8 +65,9 @@ class Checkout:
     pix_expires_at: str = ''
     order_id: str = ''
 
-    #: Card: what Appmax called the order after the charge, so the page can say
-    #: "approved" or "declined" without asking again.
+    #: The provider's own word for how the charge ended -- ``accredited``,
+    #: ``cc_rejected_insufficient_amount``. Carried for support, not for the
+    #: buyer, who gets ``message``.
     order_status: str = ''
 
     message: str = ''
@@ -131,15 +76,29 @@ class Checkout:
 class CheckoutService:
     """Opens a payment and hands back whatever the buyer has to do next."""
 
-    def __init__(self, billing: Billing, payments: AppmaxClient, store: PostgresPurchases) -> None:
+    def __init__(
+        self, billing: Billing, gateway: PaymentGateway, store: PostgresPurchases
+    ) -> None:
         self._billing = billing
-        self._payments = payments
+        self._gateway = gateway
         self._store = store
 
     def open(
         self, *, owner: str, plan: Plan, method: Method, buyer: Buyer, card: Card | None = None
     ) -> Checkout:
-        if not self._payments.is_available():
+        # Before the demo branch, so an instance with no provider configured
+        # holds the same line -- otherwise the one place where the rules are
+        # easiest to test is the one place they are not applied.
+        problems = buyer.problems()
+
+        if problems:
+            # The names of the fields, not their values. This message can end
+            # up in a log, and the values are somebody's document and address.
+            raise PaymentFailed(
+                'These buyer details cannot be charged: ' + ', '.join(problems) + '.'
+            )
+
+        if not self._gateway.is_available():
             return self._demo(owner, plan, method)
 
         if method == 'pix':
@@ -150,25 +109,6 @@ class CheckoutService:
     # -- Pix -----------------------------------------------------------------
 
     def _pix(self, owner: str, plan: Plan, buyer: Buyer) -> Checkout:
-        customer_id = self._payments.create_customer(
-            first_name=buyer.first_name,
-            last_name=buyer.last_name,
-            email=buyer.email,
-            phone=buyer.digits_phone,
-            ip=buyer.ip,
-            document_number=buyer.digits_document or None,
-            products=[self._product(plan)],
-        )
-
-        order_id = self._payments.create_order(
-            customer_id=customer_id,
-            products=[self._product(plan)],
-            products_value=plan.price_cents,
-        )
-
-        # Written down before the charge is asked for. If the Pix call fails
-        # after the order exists, the record is what lets somebody find the
-        # orphan instead of it becoming a payment nobody can attribute.
         purchase = self._store.start(
             owner=owner,
             email=buyer.email,
@@ -176,12 +116,23 @@ class CheckoutService:
             credits=plan.credits,
             cents=plan.price_cents,
             method='pix',
-            order_id=str(order_id),
         )
 
-        charge: PixCharge = self._payments.pay_with_pix(
-            order_id, document_number=buyer.digits_document or None
+        charge = self._gateway.charge_pix(
+            buyer=buyer,
+            cents=plan.price_cents,
+            description=self._description(plan),
+            reference=purchase.public_id,
         )
+
+        self._store.reference(purchase.id, charge.reference)
+
+        pix = charge.pix
+
+        if pix is None:
+            # The adapter promised a Pix and did not return one. Loud, because
+            # the row is already written and the buyer is looking at a spinner.
+            raise PaymentFailed('The payment provider opened a Pix with no QR code in it.')
 
         return Checkout(
             purchase_id=purchase.public_id,
@@ -190,10 +141,10 @@ class CheckoutService:
             cents=plan.price_cents,
             method='pix',
             status='pix_pending',
-            pix_qrcode=charge.qrcode_base64,
-            pix_code=charge.emv,
-            pix_expires_at=charge.expires_at,
-            order_id=str(order_id),
+            pix_qrcode=pix.qrcode_base64,
+            pix_code=pix.emv,
+            pix_expires_at=pix.expires_at,
+            order_id=charge.reference,
             message='Pay the Pix to release the credits. This page updates on its own.',
         )
 
@@ -202,38 +153,26 @@ class CheckoutService:
     def _card(self, owner: str, plan: Plan, buyer: Buyer, card: Card) -> Checkout:
         """Charge in the page, from a token the browser produced.
 
-        The same three steps as Pix -- customer, order, payment -- and it is the
-        third that differs: a token instead of a QR code, and an answer instead
-        of a wait. The buyer never leaves.
-
-        ``customer_id`` is needed by the payment as well as the order, which is
-        why it is kept rather than discarded after the order is made.
+        The answer arrives in this request, which is the whole difference from
+        Pix: there is nothing to wait for and nothing to poll unless the
+        provider says the charge is still being decided.
         """
         if not card.is_usable:
             raise PaymentFailed(
-                'This card was not tokenised. The page has to run Appmax JS and send '
-                'the token it produces; a card number is never accepted here.'
+                'This card was not tokenised. The page has to run the provider SDK '
+                'and send the token it produces; a card number is never accepted here.'
             )
 
-        customer_id = self._payments.create_customer(
-            first_name=buyer.first_name,
-            last_name=buyer.last_name,
-            email=buyer.email,
-            phone=buyer.digits_phone,
-            ip=buyer.ip,
-            document_number=buyer.digits_document or None,
-            products=[self._product(plan)],
-        )
+        # A plan that delivers over a year is quoted as twelve instalments, so
+        # it is charged in twelve -- whatever the client asked for. The number of
+        # instalments is the buyer's choice on a plan bought outright and the
+        # product's on this one: the page promised "12x de R$ 39,90", and a
+        # request that said one would charge the year at once against a price
+        # nobody was shown. Here rather than in the route, so it holds for every
+        # caller.
+        if plan.months > 1:
+            card = replace(card, installments=plan.months)
 
-        order_id = self._payments.create_order(
-            customer_id=customer_id,
-            products=[self._product(plan)],
-            products_value=plan.price_cents,
-        )
-
-        # Written before the charge, like the Pix path and for the same reason:
-        # a payment that succeeds while this row does not exist is money nobody
-        # can attribute to an account.
         purchase = self._store.start(
             owner=owner,
             email=buyer.email,
@@ -241,28 +180,31 @@ class CheckoutService:
             credits=plan.credits,
             cents=plan.price_cents,
             method='card',
-            order_id=str(order_id),
         )
 
-        self._payments.pay_with_card(
-            order_id=order_id,
-            customer_id=customer_id,
-            token=card.token,
-            holder_name=buyer.name,
-            holder_document=buyer.digits_document,
-            installments=card.installments,
-            soft_descriptor=SOFT_DESCRIPTOR,
+        charge = self._gateway.charge_card(
+            buyer=buyer,
+            cents=plan.price_cents,
+            description=self._description(plan),
+            reference=purchase.public_id,
+            card=card,
         )
 
-        # Read back rather than believed. A 201 from the payment endpoint means
-        # the request was accepted, and "authorised" is not "captured" -- the
-        # order is what says which happened, and the credits follow that.
-        status = str(self._payments.order(order_id).get('status') or '')
-        paid = status in PAID_STATUSES
+        self._store.reference(purchase.id, charge.reference)
+
+        paid = charge.settlement == 'paid'
 
         if paid:
-            self._store.mark_paid(purchase.id)
-            self._billing.fulfil(owner, plan)
+            # `mark_paid` is the gate, not this branch: it is a conditional
+            # UPDATE, so a webhook that arrived first has already granted and
+            # this one does nothing.
+            if self._store.mark_paid(purchase.id):
+                self._billing.fulfil(owner, plan)
+        elif charge.settlement == 'pending':
+            log.info(
+                'Card for purchase %s is still being decided (%s)',
+                purchase.public_id, charge.detail or 'no detail',
+            )
 
         return Checkout(
             purchase_id=purchase.public_id,
@@ -271,16 +213,28 @@ class CheckoutService:
             cents=plan.price_cents,
             method='card',
             status='paid' if paid else 'refused',
-            order_id=str(order_id),
-            order_status=status,
-            message=(
-                'Payment approved. The credits are on your account.'
-                if paid
-                else 'The card was refused. Nothing was charged — try another card or pay by Pix.'
-            ),
+            order_id=charge.reference,
+            order_status=charge.detail,
+            message=self._card_message(charge.settlement),
         )
 
-    # -- No merchant credentials ---------------------------------------------
+    @staticmethod
+    def _card_message(settlement: str) -> str:
+        if settlement == 'paid':
+            return 'Payment approved. The credits are on your account.'
+
+        if settlement == 'pending':
+            # Not a refusal, and saying so matters: the money may still arrive,
+            # and telling somebody they were declined invites a second attempt
+            # that gets them charged twice.
+            return (
+                'The card is still being reviewed by the issuer. This page updates '
+                'on its own, and nothing else needs to be done.'
+            )
+
+        return 'The card was refused. Nothing was charged — try another card or pay by Pix.'
+
+    # -- No provider configured ----------------------------------------------
 
     def _demo(self, owner: str, plan: Plan, method: Method) -> Checkout:
         """Nothing is charged, and the answer says so.
@@ -311,8 +265,8 @@ class CheckoutService:
     def status(self, owner: str, public_id: str) -> dict[str, Any]:
         """Where a purchase stands, and grant its credits if it has been paid.
 
-        The page polls this while a Pix is open. It is a second way in beside the
-        webhook rather than a replacement: a webhook that never arrives is a
+        The page polls this while a Pix is open. It is a second way in beside
+        the webhook rather than a replacement: a webhook that never arrives is a
         customer who paid and got nothing, and polling costs one API call every
         few seconds for as long as somebody is actually watching.
         """
@@ -329,20 +283,116 @@ class CheckoutService:
 
         return {'status': purchase.status, 'balance': self._billing.balance(owner)}
 
-    def _confirm(self, order_id: str, purchase_id: int, owner: str, plan_code: str) -> bool:
-        """Ask Appmax whether the money arrived, and grant once if it did."""
-        from ..domain.plans import find_plan
+    def abandon(self, owner: str, public_id: str) -> bool:
+        """Call off a payment the buyer has walked away from.
+
+        Two halves, and the order matters. The provider is told first, because
+        that is the half that stops money arriving; the row is closed second,
+        and only if it was still waiting. A Pix that has been paid in the
+        seconds since is refused by the provider and stays paid here, which is
+        the outcome anybody would want.
+
+        Answers rather than raises. The caller is somebody switching from Pix
+        to card, or closing a tab, and neither is a moment to fail a request
+        over a payment that was going to expire anyway.
+        """
+        purchase = self._store.find_public(public_id, owner)
+
+        if purchase is None or purchase.is_settled:
+            return False
+
+        if purchase.order_id:
+            try:
+                self._gateway.cancel(purchase.order_id)
+            except PaymentFailed as failure:
+                # Logged, and then the row is closed anyway: a charge this
+                # application has stopped waiting for must not stay open here
+                # because the provider had a bad minute.
+                log.warning('Could not cancel payment %s: %s', purchase.order_id, failure)
+
+        return self._store.abandon(purchase.id, owner)
+
+    def settle(self, reference: str) -> bool:
+        """Grant what a notified payment bought. Returns whether this call granted.
+
+        The provider's notification is not believed -- it is a POST anyone who
+        learns the URL can make, and the signature check in front of this only
+        proves the body was not tampered with in flight. What is believed is
+        this: the payment is re-read from the API, and the credits follow what
+        the provider itself says.
+
+        Everything that is not a grant answers ``False`` without raising: a
+        payment that is not paid, one already settled, one nobody here is
+        waiting for. The caller is a webhook and its only job is to say 200 --
+        an exception there earns a retry of something that will fail again.
+        """
+        if not str(reference).strip():
+            return False
 
         try:
-            order = self._payments.order(int(order_id))
-        except (PaymentFailed, ValueError, TypeError) as failure:
-            log.warning('Could not read Appmax order %s: %s', order_id, failure)
+            record = self._gateway.read(reference)
+        except PaymentFailed as failure:
+            log.warning('Could not read the notified payment %s: %s', reference, failure)
 
             return False
 
-        from .purchases import PAID_STATUSES
+        if record.settlement != 'paid':
+            log.info('Payment %s is %s, not granting', reference, record.settlement)
 
-        if str(order.get('status') or '').lower() not in PAID_STATUSES:
+            return False
+
+        # Exact first: the provider quoted back the uuid of the row that opened
+        # the charge. The fallback is the provider's own id, which is on the row
+        # too -- and is all there is when the notification beat the write of it,
+        # or when the provider carries no reference of ours at all.
+        purchase = (
+            self._store.by_public(record.external) if record.external else None
+        ) or self._store.by_order(str(record.reference or reference))
+
+        if purchase is None:
+            # Paid, and nothing here is waiting for it. Loud rather than a
+            # guess: granting on a hunch is how somebody gets credits they did
+            # not buy.
+            log.error('Payment %s was paid with no purchase awaiting it', reference)
+
+            return False
+
+        if purchase.is_settled:
+            return False
+
+        settled = (
+            self._store.mark_paid(purchase.id)
+            if purchase.order_id
+            else self._store.settle(purchase.id, str(record.reference or reference))
+        )
+
+        if not settled:
+            return False
+
+        plan = find_plan(purchase.plan)
+
+        if plan is None:
+            log.error('Purchase %s names plan %r, which no longer exists', purchase.id, purchase.plan)
+
+            return False
+
+        self._billing.fulfil(purchase.owner, plan)
+        log.info(
+            'Granted %s credits to %s for payment %s', plan.credits, purchase.owner, reference
+        )
+
+        return True
+
+    def _confirm(self, reference: str, purchase_id: int, owner: str, plan_code: str) -> bool:
+        """Ask the provider whether the money arrived, and grant once if it did."""
+        try:
+            record = self._gateway.read(reference)
+        except PaymentFailed as failure:
+            log.warning('Could not read payment %s: %s', reference, failure)
+
+            return False
+
+        if record.settlement != 'paid':
             return False
 
         # The UPDATE is the gate: whoever changes the row is the one that grants,
@@ -358,16 +408,11 @@ class CheckoutService:
             return False
 
         self._billing.fulfil(owner, plan)
-        log.info('Pix confirmed: granted %s credits to %s', plan.credits, owner)
+        log.info('Payment confirmed: granted %s credits to %s', plan.credits, owner)
 
         return True
 
     @staticmethod
-    def _product(plan: Plan) -> dict[str, Any]:
-        return {
-            'sku': f'credits-{plan.code}',
-            'name': f'{plan.name} — {plan.credits} créditos',
-            'qty': 1,
-            'digital_product': 1,
-            'unit_value': plan.price_cents,
-        }
+    def _description(plan: Plan) -> str:
+        """What the buyer sees on a statement line and in a Pix app."""
+        return f'{plan.name} — {plan.credits} créditos'

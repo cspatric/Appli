@@ -1059,7 +1059,7 @@ an item, not a subject.
 ## The queue
 
 ```bash
-docker compose up -d           # rabbitmq, redis, api, worker, flower
+docker compose up -d           # rabbitmq, redis, api, the two workers, flower
 open http://localhost:5555     # what is queued, running, retried, failed
 ```
 
@@ -1204,6 +1204,92 @@ everything else to `web:80`. Nothing else is published: Grafana, Flower,
 Postgres and the broker are reachable only from inside the network or over an
 SSH tunnel.
 
+### Who takes the money
+
+Two providers, one port, and the deployment picks. They are kept side by side
+rather than one replacing the other because they are at different stages:
+Appmax needs an application reviewed before it will charge anything, and
+Mercado Pago needs two keys copied out of a panel. Waiting for a review is not
+a reason to stop selling.
+
+`PAYMENT_GATEWAY` names one — `mercadopago`, `appmax`, `none` — and unset means
+*whichever one has credentials*, Mercado Pago first. A named provider with no
+credentials charges nothing and says why in the log, rather than quietly
+falling back to the other one: that fallback is how a staging key ends up
+taking real money.
+
+The port is in [`app/domain/payments.py`](app/domain/payments.py) and it is
+written around the intent — *charge this person this much, by Pix or by
+card* — not around either provider's steps. That matters because the steps do
+not agree at all: Appmax wants a customer, then an order, then a charge against
+the order, and reports the status on the order; Mercado Pago wants one call and
+reports on the payment. A port shaped like either one would have forced the
+other to fake the steps it does not have.
+
+Money crosses that boundary as an integer number of cents, always. Mercado
+Pago's API wants reais as a decimal, so the conversion lives in its adapter and
+goes through `Decimal` — `2990 / 100` in binary floating point is
+29.900000000000002, and a gateway that receives that either rejects it or
+rounds it somewhere the code cannot see.
+
+### Setting up Mercado Pago
+
+Everything is at **developers.mercadopago.com**, signed in with the account
+that will receive the money.
+
+1. **Suas integrações → Criar aplicação.** Product: *Pagamentos online*;
+   solution: *CheckoutAPI* (that is the transparent one — *Checkout Pro* is the
+   hosted page this application deliberately does not use). The model is
+   "Não" for marketplace.
+2. **Credenciais de teste**, in the left menu of the application. Copy the
+   *Public key* and the *Access token* — both start `TEST-` — into
+   `MERCADOPAGO_PUBLIC_KEY` and `MERCADOPAGO_ACCESS_TOKEN`. The checkout page
+   prints a warning while a `TEST-` token is in use, so an instance cannot
+   quietly stay on them.
+3. **Webhooks**, in the same menu. Add
+   `https://appli.lat/mercadopago/webhook`, tick the **Pagamentos** event, and
+   save. Mercado Pago shows a **assinatura secreta** once, at that moment:
+   it goes into `MERCADOPAGO_WEBHOOK_SECRET`. If it is lost, generate a new one
+   — there is no way to read the old one back.
+4. **Credenciais de produção**, when the test pair has settled a payment
+   end-to-end. Same two fields, and a separate webhook secret.
+
+Two things that are easy to get wrong and hard to diagnose:
+
+**The pair has to match.** A `TEST-` public key with a production access token
+tokenises a card perfectly and then fails at the charge with a message about
+the token — which sends whoever reads it to look at the card.
+
+**The webhook URL must be https and must resolve.** Mercado Pago will not call
+plain http, so a laptop gets no notifications at all. That is survivable and
+deliberate: the page polls the payment while somebody is watching it, so the
+credits still arrive; they just arrive only while the tab is open. Use a tunnel
+if you need the notification path itself.
+
+There is nothing to install and no command to run. Fill in the keys, restart,
+and `GET /api/plans` starts answering with a `payment` object — which is how
+the checkout page knows it may draw a card tab at all.
+
+### Verifying it without spending anything
+
+Mercado Pago's test cards are the way in. On the test credentials, the
+**cardholder name** decides the outcome, which makes a refusal as easy to
+exercise as an approval:
+
+| Name | What happens |
+|---|---|
+| `APRO` | Approved |
+| `OTHE` | Refused, general |
+| `FUND` | Refused, insufficient funds |
+| `SECU` | Refused, wrong security code |
+| `CALL` | Refused, needs authorisation |
+
+Any of their published test numbers work — Mastercard `5031 4332 1540 6351`,
+Visa `4235 6477 2802 3338` — with any future expiry, CVV `123`, and CPF
+`12345678909`. A Pix on the test pair produces a real QR code that no bank will
+pay; use `POST /v1/payments/{id}` in their panel's API tester, or just trust the
+poll, which is exercised by the suite.
+
 ### Installing the app in a store
 
 Appmax issues no API key. You publish an app, a store installs it, and the
@@ -1231,22 +1317,34 @@ one needs the browser's help, and the division of labour is the whole security
 story:
 
 ```
-  browser                          this server                    Appmax
-  ───────                          ───────────                    ──────
-  appmax.js  ──── pan + cvv ─────────────────────────────────────▶
+  browser                          this server                   provider
+  ───────                          ───────────                   ────────
+  their SDK  ──── pan + cvv ─────────────────────────────────────▶
              ◀─── single-use token ──────────────────────────────
-  POST /api/checkout {card_token, ip, …} ──▶ create customer  ───▶
-                                             create order     ───▶
-                                             pay with token   ───▶
-                                             read the order   ───▶
+  POST /api/checkout {card_token, ip, …} ──▶ record the purchase
+                                             charge the token ───▶
   ◀── {"status": "paid" | "refused"} ───────
 ```
 
-The pan and the CVV go from the page straight to Appmax. This server never sees
-them — there is no method on the client that takes a card number, and a test
-asserts that no request in a whole checkout carries one. That is what keeps a
-card form of our own out of the heavy end of PCI scope; tokenising server-side
-is documented by Appmax and permitted only inside it.
+The pan and the CVV go from the page straight to the provider. This server
+never sees them — there is no method on either client that takes a card number,
+and tests assert that no request in a whole checkout carries one. That is what
+keeps a card form of our own out of the heavy end of PCI scope; tokenising
+server-side is documented by both providers and permitted only inside it.
+
+**The purchase row is written before the charge, always.** A payment that
+succeeds while there is no record of it is money nobody can attribute to an
+account. It also buys something: the row's own uuid is what Mercado Pago is
+told to quote back on the webhook, so a notification is matched to a purchase
+exactly rather than guessed at from a buyer and an amount — which is what the
+Appmax path still has to do, because Appmax takes no reference of ours.
+
+**The notification is never believed.** Mercado Pago signs its webhooks and the
+signature is checked — HMAC-SHA256 over the payment id, the request id and a
+timestamp — but a valid signature only proves who sent it and which payment it
+names. The handler re-reads the payment through the API and grants credits on
+what the API says. The signature is what stops a stranger who finds the URL
+from making this server do that lookup a thousand times a second.
 
 What the page has to do:
 

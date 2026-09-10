@@ -64,20 +64,41 @@ class Plan:
     price_cents: int
     blurb: str
 
-    #: Charged again every month, rather than bought once.
-    recurring: bool = False
+    #: How many monthly instalments this plan is delivered in.
+    #:
+    #: One for a plan bought and delivered at once. Twelve for the annual one,
+    #: which grants ``credits`` every month for a year -- and is charged as a
+    #: single sale split into twelve card instalments, not as a subscription.
+    #: The difference matters: there is one payment to reconcile, not twelve,
+    #: and nothing to cancel or retry when a card expires in month seven.
+    months: int = 1
 
     #: The one the page points at. Exactly one plan should carry it.
     highlighted: bool = False
 
     @property
+    def recurring(self) -> bool:
+        """Whether the credits arrive over time rather than all at once."""
+        return self.months > 1
+
+    @property
+    def total_credits(self) -> int:
+        """Everything this plan eventually grants."""
+        return self.credits * self.months
+
+    @property
+    def instalment_cents(self) -> float:
+        """What one card instalment comes to. The number the page prints."""
+        return self.price_cents / self.months if self.months else self.price_cents
+
+    @property
     def price_per_resume_cents(self) -> float:
-        return self.price_cents / self.credits if self.credits else 0
+        return self.price_cents / self.total_credits if self.total_credits else 0
 
     @property
     def cost_cents(self) -> int:
         """What the credits in this plan cost us to honour."""
-        return self.credits * COST_PER_RESUME_CENTS
+        return self.total_credits * COST_PER_RESUME_CENTS
 
     @property
     def margin(self) -> float:
@@ -94,7 +115,7 @@ PLANS: tuple[Plan, ...] = (
     Plan(
         code='starter',
         name='Início',
-        credits=15,
+        credits=10,
         price_cents=2490,
         blurb='Para uma vaga específica que vale o esforço.',
     ),
@@ -115,11 +136,14 @@ PLANS: tuple[Plan, ...] = (
     ),
     Plan(
         code='monthly',
-        name='Assinatura',
+        name='Anual',
         credits=40,
-        price_cents=3990,
-        blurb='Quarenta créditos todo mês, enquanto durar a procura.',
-        recurring=True,
+        # The year, in full: twelve instalments of R$ 39,90. Charged as one sale
+        # split across twelve card instalments rather than as a subscription --
+        # see `months`.
+        price_cents=47880,
+        months=12,
+        blurb='Quarenta créditos todo mês, durante um ano.',
     ),
 )
 

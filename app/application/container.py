@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from ..config import ROOT, Settings
 from ..domain.fidelity import ProfileFidelityChecker
 from ..domain.models import Resume, ResumeContent
+from ..domain.payments import PaymentGateway
 from ..domain.ports import (
     ContentSelector,
     DocumentCompiler,
@@ -43,8 +44,10 @@ from ..infrastructure.latex.page_image import PopplerPageImage
 from ..infrastructure.latex.renderer import LatexRenderer
 from ..infrastructure.llm.factory import build_gate_chain, build_provider_chain
 from ..infrastructure.payments.appmax import AppmaxClient
+from ..infrastructure.payments.factory import build_gateway
 from ..infrastructure.persistence.postgres import Database
 from ..infrastructure.persistence.postgres_credits import PostgresCreditLedger
+from ..infrastructure.persistence.postgres_grants import PostgresGrants
 from ..infrastructure.persistence.postgres_insights import PostgresInsightStore
 from ..infrastructure.persistence.postgres_login_store import PostgresLoginAttemptStore
 from ..infrastructure.persistence.postgres_models import PostgresResumeModels, seed_models
@@ -129,6 +132,11 @@ class Services:
     #: written from a guess. It gets one when something in ``application/``
     #: charges for a resume.
     payments: AppmaxClient
+    #: Whoever actually charges: Mercado Pago, Appmax, or nobody. The two
+    #: providers are kept side by side deliberately -- Appmax needs an
+    #: application reviewed before it will take money, and an instance should
+    #: not have to wait for that to start selling. See ``payments/factory.py``.
+    gateway: PaymentGateway
     purchases: Purchases
     checkout: CheckoutService
     close_account: CloseAccount
@@ -261,11 +269,13 @@ def build_services(settings: Settings | None = None) -> Services:
     # them when that account first buys. One store, so the row written by the
     # first is the row claimed by the second.
     referrals = PostgresReferrals(database)
+    grants = PostgresGrants(database)
     photos = PostgresPhotos(database)
 
     billing = Billing(
         ledger,
         referrals,
+        grants,
         enabled=settings.credits_enabled if settings.credits_enabled is not None else sign_in.is_enabled,
     )
 
@@ -301,6 +311,9 @@ def build_services(settings: Settings | None = None) -> Services:
             billing.welcome(seeded.id)
 
     payments = AppmaxClient(settings)
+    # The same client object, not a second one: two would mean two token caches
+    # and twice the calls to an endpoint that rate-limits at five a second.
+    gateway = build_gateway(settings, payments)
     purchase_store = PostgresPurchases(database)
     insights = PostgresInsightStore(database)
 
@@ -384,11 +397,13 @@ def build_services(settings: Settings | None = None) -> Services:
         # and opens no connection until somebody calls it, and it answers
         # ``is_available()`` with the truth in the meantime.
         payments=payments,
-        purchases=Purchases(billing, payments, purchase_store),
-        checkout=CheckoutService(billing, payments, purchase_store),
+        gateway=gateway,
+        purchases=Purchases(billing, payments, purchase_store, gateway),
+        checkout=CheckoutService(billing, gateway, purchase_store),
         passwords=passwords,
         close_account=CloseAccount(
-            repository, ledger, purchase_store, usage, insights, profile, resets, photos
+            repository, ledger, purchase_store, usage, insights, profile, resets, photos,
+            grants,
         ),
         # The gate chain, not the selection chain: this is a summary and a score,
         # not the product. See `read_posting.py` for the argument.
@@ -407,6 +422,7 @@ def build_services(settings: Settings | None = None) -> Services:
                 max_characters=settings.scrape_max_characters,
                 browser_channel=settings.scrape_browser_channel,
                 executable_path=settings.scrape_browser_path,
+                concurrency=settings.scrape_concurrency,
             )
             if settings.scrape_enabled
             else NoPageFetcher(),

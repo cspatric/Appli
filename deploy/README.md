@@ -29,13 +29,18 @@ are free. It is not what runs here.
 
 ## First time
 
-Both repositories, as siblings -- `FRONTEND_PATH` is `../Appli-React`:
+Both repositories, as siblings -- `FRONTEND_PATH` is `../Appli-React`, and
+that is the only reason the layout matters:
 
 ```sh
 mkdir -p ~/appli && cd ~/appli
 git clone git@github.com:cspatric/Appli.git
 git clone git@github.com:cspatric/Appli-React.git
 ```
+
+Connect with `ssh -A` for anything that clones or pulls. GitHub is reached
+through the forwarded agent, which is why there is no deploy key on the box to
+rotate or leak.
 
 The network, created out of band because both stacks attach to it and neither
 one owns it:
@@ -64,12 +69,20 @@ docker run --rm \
   -v meet-patric_certbot-etc:/etc/letsencrypt \
   -v meet-patric_certbot-www:/var/www/certbot \
   certbot/certbot certonly --webroot -w /var/www/certbot \
-  -d appli.lat -d www.appli.lat --agree-tos -m <you@example.com> --no-eff-email
+  -d appli.lat -d www.appli.lat \
+  --non-interactive --agree-tos --register-unsafely-without-email \
+  --keep-until-expiring
 ```
 
-Renewal needs no cron: the portfolio's certbot container already loops
-`certbot renew` over every lineage in that volume, and its nginx reloads on a
-timer.
+No `-m`, and the flag that says so is louder than it deserves to be here: the
+ACME account already in that volume is reused, so this registers nothing and
+there is no address to give.
+
+Renewal needs no cron either. The portfolio's certbot container already loops
+`certbot renew` over every lineage in the volume, and its nginx reloads on a
+timer. One certbot at a time, though -- that loop holds a lock, and a manual
+run while it is working fails with *Another instance of Certbot is already
+running*. Wait and repeat.
 
 Then the stack, and the server block:
 
@@ -99,6 +112,9 @@ cd ~/appli/Appli-React && git pull
 cd ~/appli/Appli        && git pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
+
+Seven containers, and the observability stack is behind a profile rather than
+absent -- `--profile observability` starts it on a host that can afford it.
 
 Migrations run on boot under a lock (`MIGRATE_ON_BOOT=true`), so the API is
 what applies them and the workers wait for the port to answer.

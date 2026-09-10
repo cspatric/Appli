@@ -109,24 +109,46 @@ services:
   # these out of a bare `up` while leaving them exactly as the base file has
   # them. Flower joins them: it is a window onto the same queues, and it is
   # another Python process to feed.
+  #
+  # Every one of them is also bound to the loopback, which the profile alone
+  # does not do. `profiles` decides whether a service starts; it says nothing
+  # about where it listens, and the base file publishes all of these on
+  # `0.0.0.0` because that is right on a laptop. So `--profile observability up`
+  # on this host would have put Grafana on a public port -- with
+  # `GF_AUTH_ANONYMOUS_ORG_ROLE=Admin`, the login form switched off, and a
+  # Postgres datasource holding the application's own credentials, which can
+  # write. Anybody who found the address would have had an admin console over
+  # the production database. Flower would have come with it: a window onto the
+  # queues, and a button that revokes tasks.
+  #
+  # `127.0.0.1` rather than `!reset null`, for the same reason the API keeps a
+  # port: the way in is an SSH tunnel, and a tunnel needs something on the
+  # host's loopback to forward to.
+  #
+  #     ssh -N -L 3000:localhost:3000 ubuntu@appli.lat
 
   prometheus:
     profiles: [observability]
+    ports: !override ['127.0.0.1:9090:9090']
 
   tempo:
     profiles: [observability]
+    ports: !override ['127.0.0.1:3200:3200', '127.0.0.1:4318:4318']
 
   loki:
     profiles: [observability]
+    ports: !override ['127.0.0.1:3100:3100']
 
   promtail:
     profiles: [observability]
 
   grafana:
     profiles: [observability]
+    ports: !override ['127.0.0.1:3000:3000']
 
   flower:
     profiles: [observability]
+    ports: !override ['127.0.0.1:5555:5555']
 
 networks:
   # Created out of band rather than by this file, because the other end of it

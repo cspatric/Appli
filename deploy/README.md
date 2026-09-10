@@ -124,6 +124,42 @@ the file says.
 Seven containers, and the observability stack is behind a profile rather than
 absent -- `--profile observability` starts it on a host that can afford it.
 
+## Grafana, and the rest of the observability stack
+
+Not running, by default and on purpose: see *What this machine cannot do*. To
+start it:
+
+```sh
+cd ~/appli/Appli
+docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+    --profile observability up -d
+```
+
+Nothing it starts is reachable from outside the host -- the overlay binds all of
+them to `127.0.0.1`. The way in is a tunnel from your own machine:
+
+```sh
+ssh -N -L 3000:localhost:3000 ubuntu@appli.lat
+```
+
+Then <http://localhost:3000> in a browser. Prometheus is 9090, Loki 3100, Tempo
+3200 and Flower 5555, each the same way.
+
+**Why a tunnel and not a hostname.** Grafana runs with
+`GF_AUTH_ANONYMOUS_ORG_ROLE=Admin` and the login form switched off, and its
+Postgres datasource connects with the application's own credentials, which can
+write. A name in front of that is an admin console over the production database
+for anybody who finds the address. Publishing it properly means a password in
+the Grafana service, a Postgres role with `SELECT` and nothing else, and only
+then a server block.
+
+Stopping it again, which on this host is the usual state:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+    --profile observability down prometheus tempo loki promtail grafana flower
+```
+
 **Check that the deploy is the deploy you meant.** The frontend is the half that
 fails silently: the API answers the same either way, and a stale bundle is a
 page that simply behaves the way it did yesterday. The document names its own

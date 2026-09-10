@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.config import Settings
+from app.domain.plans import find_plan
 from tests.appmax_server import (
     APP_CLIENT_ID,
     APP_CLIENT_SECRET,
@@ -212,7 +213,10 @@ class TestCard:
         assert body['order_id']
         assert body['pix_code'] == ''
         assert 'approved' in body['message'].lower()
-        assert buyer.get('/api/credits').get_json()['balance'] >= 15
+        # The plan's own credits, not a total. `>= 15` assumed a welcome grant
+        # on top, and the welcome is 0 now -- which made a passing card charge
+        # look like a failed one.
+        assert buyer.get('/api/credits').get_json()['balance'] >= find_plan('starter').credits
 
     def test_the_token_travels_and_the_card_number_never_does(self, buyer, post, appmax) -> None:
         """The one property this whole design exists for."""
@@ -249,12 +253,19 @@ class TestCard:
     def test_a_card_with_no_token_is_refused_before_anything_is_created(
         self, buyer, post, appmax
     ) -> None:
-        """The page has to run Appmax JS. Without it there is nothing to charge,
-        and no customer or order should be left behind by the attempt."""
+        """The page has to run the provider SDK. Without it there is nothing to
+        charge, and no customer or order should be left behind by the attempt.
+
+        The message says "the provider SDK" rather than naming one. Which
+        provider is charging is a deployment's choice now -- see
+        ``payments/factory.py`` -- and a refusal that tells somebody to run
+        Appmax JS on an instance charging through Mercado Pago sends them to
+        the wrong documentation.
+        """
         answer = post(buyer, '/api/checkout', json={**CARD_BUYER, 'card_token': ''})
 
         assert answer.status_code == 422
-        assert 'Appmax JS' in answer.get_json()['error']
+        assert 'provider SDK' in answer.get_json()['error']
         assert appmax.recording.to('/v1/orders') == []
 
     def test_installments_are_passed_through(self, buyer, post, appmax) -> None:

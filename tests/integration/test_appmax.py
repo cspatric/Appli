@@ -341,5 +341,9 @@ def test_the_appmax_routes_stay_unpublished_when_nothing_is_configured(anonymous
     from the CSRF check before routing ever happens, which would make this pass
     or fail for a reason that has nothing to do with what it is asking.
     """
-    assert anonymous.post('/appmax/validate', json={}).status_code == 404
-    assert anonymous.post('/appmax/webhook', json={}).status_code == 404
+    # 404 or 405: the SPA's catch-all owns every unclaimed path now and answers
+    # a browser's GET, so a POST to one gets "method not allowed" rather than
+    # "no such thing". Either way the blueprint is not registered, which is
+    # what is being asserted -- the distinction belongs to the catch-all.
+    assert anonymous.post('/appmax/validate', json={}).status_code in (404, 405)
+    assert anonymous.post('/appmax/webhook', json={}).status_code in (404, 405)

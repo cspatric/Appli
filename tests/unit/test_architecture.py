@@ -179,6 +179,16 @@ class TestEveryOwnedTableIsQueriedByOwner:
         # fetches with `owner=` and hands the id down; this is the generator
         # recording its own progress, not a query anybody can widen.
         'update',
+        # A purchase by the uuid the payment provider quoted back on a webhook.
+        # There is no session on that request to scope it to, and the id is not
+        # the caller's to choose: this server generated it and told the
+        # provider, so reaching a row means guessing a uuid4. The row carries
+        # the owner and the caller credits *that* account, never the caller's.
+        'by_public',
+        # Recording what the provider called a payment, on a row this same call
+        # created a moment earlier. The purchase id comes from the insert, not
+        # from anything a request said.
+        'reference',
     }
 
     def methods(self) -> list[tuple[str, str, str]]:

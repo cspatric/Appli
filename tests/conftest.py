@@ -79,9 +79,14 @@ def pinned_account() -> Iterator[None]:
     and those read the environment -- which means the developer's own ``.env``
     decides the answer. It has bitten three times now, each time in a different
     field: the seeded account (the ``client`` fixture could not sign in), the
-    metrics token (``/metrics`` answered 404 to a loopback scrape), and the
-    Appmax store key (the routes published themselves in a test asserting they
-    do not). Pinning the environment itself is what covers all of them at once.
+    metrics token (``/metrics`` answered 404 to a loopback scrape), the Appmax
+    store key (the routes published themselves in a test asserting they do
+    not), and a Mercado Pago token (the suite opened real Pix charges on a
+    real account, one per test). Pinning the environment itself is what covers
+    all of them at once.
+
+    **A new payment provider goes in this list before it goes anywhere else.**
+    The last one cost money to find out.
     """
     keys = {
         'DEFAULT_ACCOUNT_EMAIL': ACCOUNT_EMAIL,
@@ -95,6 +100,17 @@ def pinned_account() -> Iterator[None]:
         'APPMAX_APP_CLIENT_SECRET': '',
         'APPMAX_CLIENT_ID': '',
         'APPMAX_CLIENT_SECRET': '',
+        # And Mercado Pago, which is the fourth time and the first with a bill
+        # attached. The gateway prefers whichever provider has credentials, so
+        # a developer's own production token in ``.env`` made every checkout
+        # test post a real charge to ``api.mercadopago.com`` -- 201 Created,
+        # a real Pix on a real account, once per test per run. Nothing in the
+        # suite is allowed near a payment provider it did not stand up itself.
+        'MERCADOPAGO_ACCESS_TOKEN': '',
+        'MERCADOPAGO_PUBLIC_KEY': '',
+        'MERCADOPAGO_WEBHOOK_SECRET': '',
+        'MERCADOPAGO_WEBHOOK_URL': '',
+        'PAYMENT_GATEWAY': '',
         'METRICS_TOKEN': '',
     }
     previous = {key: os.environ.get(key) for key in keys}
@@ -277,6 +293,15 @@ def settings(tmp_path: Path, profile_path: Path, database_url: str) -> Settings:
         default_account_email=ACCOUNT_EMAIL,
         default_account_name='Tester',
         default_account_password=ACCOUNT_PASSWORD,
+        # And no payment provider. The fourth time this class of leak has
+        # bitten, and the most expensive one to find late: a developer's own
+        # MERCADOPAGO_ACCESS_TOKEN would make the checkout tests open real
+        # payments against a real account, and a `TEST-` key is still an
+        # account somebody has to go and clean out.
+        mercadopago_access_token='',
+        mercadopago_public_key='',
+        mercadopago_webhook_secret='',
+        payment_gateway='',
     )
 
 

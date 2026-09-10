@@ -31,6 +31,7 @@ from app.infrastructure.llm.chain import ChainAnswer
 from app.infrastructure.scraping import addresses
 from app.infrastructure.scraping.playwright_fetcher import (
     NoPageFetcher,
+    PlaywrightPageFetcher,
     _job_posting,
     _plain,
 )
@@ -478,3 +479,70 @@ class TestAWalledPosting:
         assert '--- BEGIN RENDERED PAGE TEXT ---' in prompt
         # And it is told not to refuse on the strength of the wall alone.
         assert 'login wall' in prompt
+
+
+class TestHowManyBrowsersRunAtOnce:
+    """The ceiling that decides whether a burst of links costs memory or the box.
+
+    A browser is started per fetch and a Chromium is a few hundred megabytes.
+    The API answers requests on threads, so without a bound, eight people
+    pasting links at the same moment is eight Chromiums in one container -- and
+    the failure is the kernel choosing a process to kill, which is not something
+    this code gets to report or retry.
+
+    No browser is started here either. What is asserted is the gate in front of
+    the launch, which is the part that has to hold.
+    """
+
+    def test_only_so_many_launches_run_at_a_time(self, monkeypatch):
+        import threading
+
+        fetcher = PlaywrightPageFetcher(concurrency=2)
+        monkeypatch.setattr(fetcher, 'is_available', lambda: True)
+
+        live = 0
+        highest = 0
+        guard = threading.Lock()
+        hold = threading.Event()
+
+        def launch(url):
+            nonlocal live, highest
+            with guard:
+                live += 1
+                highest = max(highest, live)
+            # Every thread waits here, so they overlap for real rather than
+            # finishing one after another and passing by accident.
+            hold.wait(timeout=5)
+            with guard:
+                live -= 1
+
+            return FetchedPage(url=url, final_url=url, title='t', text=ADVERT)
+
+        monkeypatch.setattr(fetcher, '_launch', launch)
+
+        threads = [threading.Thread(target=fetcher.fetch, args=('https://acme.com/vagas/1',))
+                   for _ in range(8)]
+        for thread in threads:
+            thread.start()
+
+        # Long enough for all eight to have got as far as they are going to.
+        threading.Event().wait(0.4)
+        peak = highest
+        hold.set()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        assert peak <= 2, f'{peak} browsers ran at once against a ceiling of 2'
+
+    def test_a_refused_address_never_waits_for_a_slot(self, public_dns):
+        # The checks in front of the launch have to fail immediately: queueing
+        # for a slot it will not use would make a bad link as slow as a good one.
+        fetcher = PlaywrightPageFetcher(concurrency=1)
+
+        with pytest.raises(AddressNotAllowed):
+            fetcher.fetch('http://127.0.0.1/admin')
+
+    def test_a_misconfigured_ceiling_still_fetches(self):
+        # Zero would be a fetcher that never fetches. A bad number should cost
+        # throughput, not the feature.
+        assert PlaywrightPageFetcher(concurrency=0)._slots._initial_value == 1

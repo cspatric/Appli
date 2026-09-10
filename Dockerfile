@@ -10,8 +10,15 @@
 # an aged-off PDF can still do it.
 #
 # tectonic would be the lighter choice (a single binary that fetches what it
-# needs), but it is not in Debian's archive; texlive-latex-recommended plus the
-# two font packages is what the template actually uses, and nothing more.
+# needs), but it is not in Debian's archive; the texlive packages below are what
+# the templates actually use, and nothing more.
+#
+# `lmodern` is its own package and easy to miss: it is the one font the
+# templates ask for by name, it is not pulled in by texlive-fonts-recommended,
+# and without it *every* compilation fails with "File `lmodern.sty' not found"
+# -- a worker that starts, accepts work, charges a credit and produces no PDF.
+# `docker compose --profile tools run --rm tests` is what caught it; on a host
+# with a full TeX Live installed, nothing does.
 FROM python:3.12-slim AS base
 
 ENV PYTHONUNBUFFERED=1 \
@@ -22,6 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         texlive-latex-recommended \
         texlive-latex-extra \
         texlive-fonts-recommended \
+        lmodern \
         poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -81,7 +89,23 @@ EXPOSE 5000
 # and a restart would otherwise resurrect the counters of workers that are gone.
 ENV PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 
-CMD ["sh", "-c", "rm -rf $PROMETHEUS_MULTIPROC_DIR && mkdir -p $PROMETHEUS_MULTIPROC_DIR && exec gunicorn entrypoints.wsgi:app --bind 0.0.0.0:5000 --workers 2 --timeout 120"]
+# Threads, and the reason is the shape of what this server does rather than a
+# preference between worker classes.
+#
+# gunicorn's default `sync` worker serves one request at a time, so `--workers 2`
+# with no `--threads` meant the whole API answered exactly two callers at once.
+# That is not a theoretical ceiling here: every client watching a generation
+# polls `/state` every two and a half seconds, and two of the routes -- reading a
+# posting, and importing one -- do a model call, or a Chromium launch and a model
+# call, inside the request. Two people pasting a link at the same time held both
+# workers for as long as it took, and everybody else's polling waited behind
+# them, which looks from the outside like the generations themselves stalling.
+#
+# Eight threads per worker rather than more: the connection pool is ten per
+# process (`POOL_MAXIMUM`), and threads that outnumber it would queue on the
+# pool instead of on the socket, which is the same wait moved somewhere harder
+# to see.
+CMD ["sh", "-c", "rm -rf $PROMETHEUS_MULTIPROC_DIR && mkdir -p $PROMETHEUS_MULTIPROC_DIR && exec gunicorn entrypoints.wsgi:app --bind 0.0.0.0:5000 --workers 2 --worker-class gthread --threads 8 --timeout 120"]
 
 # --- Tests -------------------------------------------------------------------
 #
@@ -99,4 +123,22 @@ USER root
 RUN pip install --no-cache-dir -e ".[dev]"
 USER resume
 
+# Out of Prometheus' multiprocess mode, which the base image turns on for
+# gunicorn's two workers. `prometheus_client` switches on the variable being
+# *present*, not on its value, so it cannot be turned off with an empty string
+# -- and in that mode the per-process collectors are not exported, because they
+# would each report one worker's garbage collector. The suite is one process and
+# asserts on those collectors, so it runs the way a single process does.
+ENTRYPOINT ["sh", "-c", "unset PROMETHEUS_MULTIPROC_DIR; exec \"$@\"", "--"]
+
 CMD ["pytest", "tests/unit", "tests/integration", "-q"]
+
+# --- Application -------------------------------------------------------------
+#
+# Last on purpose, and it adds nothing. A build with no `--target` gets the
+# final stage, so putting the tests above this one is what makes plain
+# `docker build .` -- and every compose service that names no target -- produce
+# the production image. With the order the other way round the API container
+# starts, inherits pytest's CMD, and reports itself unhealthy while trying to
+# run a test suite that is not in the image.
+FROM base AS app

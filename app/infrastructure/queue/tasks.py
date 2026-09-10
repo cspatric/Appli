@@ -31,6 +31,25 @@ delivery succeeded and the task is what failed. The queue argument still earns
 its place: it catches the cases the broker owns -- a worker lost with
 `task_reject_on_worker_lost`, a TTL, an overflow. It just never sees an ordinary
 task failure, which is the case anybody would assume it was for.
+
+**The container is built once per process, not once per task.** This used to
+read ``build_services()`` at the top of both tasks, which is the line that
+quietly put a ceiling on the whole application. Building it opens a fresh
+connection pool, seeds the price and model tables, and -- because
+``MIGRATE_ON_BOOT`` is true in production -- runs Alembic to head while holding
+``pg_advisory_lock`` on a single constant key.
+
+That last part is the one that matters. The key is global, so every task in
+every worker queued behind every other task for the ~245ms the upgrade check
+takes, and no amount of concurrency or extra workers could widen it: eight
+concurrent set-ups measured 3.5s of wall clock to do 8 x 245ms of work. The
+broker, the separate queues and the prefetch tuning were all sized for
+throughput this defeated before any of them were reached.
+
+Once per process is what the pool, the seeding and the migration lock were
+always written for -- ``migrate`` documents itself as "once, however many
+processes ask at once" -- so the fix is not to weaken any of them. It is to stop
+asking per message.
 """
 
 from __future__ import annotations
@@ -39,12 +58,64 @@ import logging
 from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
+from celery.signals import worker_process_init
 
-from ...application.container import build_services
+from ...application.container import Services, build_services
 from ...domain.errors import ResumeError
 from .celery_app import DEAD_LETTER_EXCHANGE, DEAD_LETTER_QUEUE, celery_app, dead_letter_queue
 
 log = logging.getLogger(__name__)
+
+#: The container this worker process uses. See the module docstring.
+_services: Services | None = None
+
+
+def worker_services() -> Services:
+    """The container, built on first use and kept for the life of the process.
+
+    Safe to memoise here and nowhere higher: with the prefork pool this module
+    is first touched inside the child, so the pool and its sockets are opened
+    after the fork rather than inherited across one. A container built in the
+    parent and shared by forked children would hand the same Postgres
+    connections to several processes at once, which is a worse bug than the one
+    being fixed.
+    """
+    global _services
+
+    if _services is None:
+        _services = build_services()
+
+    return _services
+
+
+def forget_services() -> None:
+    """Drop the container, so the next task builds a new one.
+
+    Exists for tests, which swap the container between cases and would
+    otherwise get whichever one ran first.
+    """
+    global _services
+
+    _services = None
+
+
+@worker_process_init.connect
+def _warm_services(**_: Any) -> None:
+    """Build it at boot rather than on the first message.
+
+    Only moves when the cost is paid: the first generation after a deploy is
+    somebody waiting, and worker start-up is nobody waiting.
+
+    Deliberately forgiving about failing. A database that is not up yet is a
+    normal thing at boot in a compose stack, and refusing to start the child
+    would turn it into a crash loop; leaving it for the first task is exactly
+    what happened before this hook existed.
+    """
+    try:
+        worker_services()
+    except Exception:  # noqa: BLE001 - see the docstring
+        log.warning('Could not build the services at worker start; the first task will', exc_info=True)
+
 
 #: Waits between attempts: a bad minute at a provider is usually over inside one.
 RETRY_BACKOFF_SECONDS = (10, 30, 90)
@@ -66,7 +137,7 @@ def _delay_for(attempt: int) -> int:
 @celery_app.task(bind=True, name='resume.choose_content', max_retries=None)
 def choose_content(self: Any, resume_id: int) -> dict[str, Any]:
     """Ask a model what goes into this resume. The half that costs money."""
-    services = build_services()
+    services = worker_services()
 
     try:
         did_work = services.generator.choose_content(resume_id)
@@ -83,7 +154,7 @@ def choose_content(self: Any, resume_id: int) -> dict[str, Any]:
 @celery_app.task(bind=True, name='resume.compile', max_retries=None)
 def compile_resume(self: Any, resume_id: int) -> dict[str, Any]:
     """Turn the stored LaTeX into a PDF. The half that is merely slow."""
-    services = build_services()
+    services = worker_services()
 
     try:
         compiled = services.generator.compile(resume_id)

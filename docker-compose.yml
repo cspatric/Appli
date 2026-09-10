@@ -1,12 +1,40 @@
 # The whole application: API, worker, broker, results, and somewhere to look.
 #
 #   docker compose up -d
-#   docker compose logs -f worker
+#   docker compose logs -f worker-generation worker-compilation
 #
 # The queue is what this file is really for. With `QUEUE_BACKEND=thread` the API
 # needs none of it and generates in its own process; everything below exists so a
 # generation survives a deploy, retries a bad minute, and can be inspected while
 # it waits.
+
+# What both workers share. An `x-` key so compose does not read it as a service;
+# the anchor is what `worker-generation` and `worker-compilation` extend.
+x-worker: &worker
+  build:
+    context: .
+    target: app
+  environment:
+    QUEUE_BACKEND: celery
+    BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
+    RESULT_BACKEND: redis://redis:6379/0
+    DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+    OTEL_SERVICE_NAME: appli
+    SERVICE_ROLE: worker
+  env_file:
+    - .env
+  volumes:
+    - data:/data
+  depends_on:
+    postgres: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  # A deploy sends SIGTERM; with acks_late the message goes back to the queue
+  # and another worker picks it up. This is the number that decides whether a
+  # generation in flight gets to finish first.
+  stop_grace_period: 120s
+  restart: unless-stopped
 
 services:
   rabbitmq:
@@ -85,7 +113,13 @@ services:
     restart: unless-stopped
 
   api:
-    build: .
+    build:
+      context: .
+      # Named rather than left to default. The default is the last stage in the
+      # `Dockerfile`, so adding one after this would silently change what the
+      # API runs -- which it did once, and the symptom was an API container
+      # trying to run pytest.
+      target: app
     ports:
       # Published for development and for the Prometheus scrape. Behind Caddy
       # this is not the way in, and dropping the line is how you stop the API
@@ -129,38 +163,44 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  worker:
-    build: .
+  # The two workers, and why they are two ---------------------------------------
+  #
+  # `celery_app.py` puts generation and compilation on separate queues on the
+  # grounds that "behind one queue, a PDF being recompiled on demand would wait
+  # in line behind three model calls". Both used to be consumed by one pool of
+  # two slots, which put them back in the same line and undid the split: a
+  # half-second compilation waited on ninety-second model calls, and the second
+  # half of a generation waited on the first half of two others.
+  #
+  # So each queue gets its own pool, sized for the work in it. Everything they
+  # share is in the anchor; what differs is the queue and the width.
+  worker-generation:
+    <<: *worker
     command:
       - celery
       - -A
       - entrypoints.celery_worker.app
       - worker
-      - --queues=generation,compilation
+      - --queues=generation
+      # Narrow on purpose: every slot here is a model call, which is money and
+      # a provider rate limit rather than a busy CPU.
       - --concurrency=2
       - --prefetch-multiplier=1
       - --loglevel=INFO
-    environment:
-      QUEUE_BACKEND: celery
-      BROKER_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASS:-guest}@rabbitmq:5672//
-      RESULT_BACKEND: redis://redis:6379/0
-      DATABASE_URL: postgresql://${POSTGRES_USER:-resume}:${POSTGRES_PASSWORD:-resume}@postgres:5432/${POSTGRES_DB:-resume}
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
-      OTEL_SERVICE_NAME: appli
-      SERVICE_ROLE: worker
-    env_file:
-      - .env
-    volumes:
-      - data:/data
-    depends_on:
-      postgres: { condition: service_healthy }
-      rabbitmq: { condition: service_healthy }
-      redis: { condition: service_healthy }
-    # A deploy sends SIGTERM; with acks_late the message goes back to the queue
-    # and another worker picks it up. This is the number that decides whether a
-    # generation in flight gets to finish first.
-    stop_grace_period: 120s
-    restart: unless-stopped
+
+  worker-compilation:
+    <<: *worker
+    command:
+      - celery
+      - -A
+      - entrypoints.celery_worker.app
+      - worker
+      - --queues=compilation
+      # Wider: LaTeX is half a second of local CPU and nothing metered, so the
+      # only ceiling is the machine.
+      - --concurrency=4
+      - --prefetch-multiplier=1
+      - --loglevel=INFO
 
   # --- Observability ----------------------------------------------------------
   #

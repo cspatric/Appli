@@ -45,6 +45,7 @@ import html
 import json
 import logging
 import re
+import threading
 
 from ...domain.errors import AddressNotAllowed, FetchingUnavailable, PageUnreachable
 from ...domain.models import FetchedPage
@@ -254,12 +255,19 @@ class PlaywrightPageFetcher:
         max_characters: int = 20000,
         browser_channel: str = '',
         executable_path: str = '',
+        concurrency: int = 4,
     ) -> None:
         self._enabled = enabled
         self._timeout_ms = timeout_ms
         self._max_characters = max_characters
         self._channel = browser_channel
         self._executable_path = executable_path
+
+        # How many browsers this process will run at once. See `fetch`, and
+        # `scrape_concurrency` in the settings for how the number was chosen.
+        # Floored at one: a semaphore of zero is a fetcher that never fetches,
+        # and a misconfiguration should cost throughput rather than the feature.
+        self._slots = threading.BoundedSemaphore(max(1, concurrency))
 
     def is_available(self) -> bool:
         if not self._enabled:
@@ -285,21 +293,22 @@ class PlaywrightPageFetcher:
 
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import TimeoutError as PlaywrightTimeout
-        from playwright.sync_api import sync_playwright
 
-        launch: dict[str, object] = {'headless': True}
-        if self._channel:
-            launch['channel'] = self._channel
-        if self._executable_path:
-            launch['executable_path'] = self._executable_path
-
+        # One slot per browser, held for the launch and the navigation.
+        #
+        # The server answers requests on threads, and this is the only route
+        # that costs hundreds of megabytes to serve. Unbounded, eight people
+        # pasting links at the same moment was eight Chromiums in one container,
+        # and the failure was the kernel choosing a process rather than anything
+        # this code could report. Bounded, the ninth waits for a slot -- which
+        # is a slower answer, and an answer.
+        #
+        # Taken here rather than around the whole method so the checks above it
+        # -- a refused address, a server with no browser -- still fail
+        # immediately instead of queueing for a slot they will not use.
         try:
-            with sync_playwright() as driver:
-                browser = driver.chromium.launch(**launch)  # type: ignore[arg-type]
-                try:
-                    return self._read(browser, target)
-                finally:
-                    browser.close()
+            with self._slots:
+                return self._launch(target)
         except PlaywrightTimeout as failure:
             raise PageUnreachable(
                 'That page took too long to load. Try again, '
@@ -314,6 +323,29 @@ class PlaywrightPageFetcher:
                 'Could not open that page. Check the address, '
                 'or paste the posting text.'
             ) from failure
+
+    def _launch(self, target: str) -> FetchedPage:
+        """Start a browser, read the page, and shut it down again.
+
+        Separate from ``fetch`` so the slot, the error translation and the
+        launch are three things rather than one paragraph -- and so a test can
+        count how many of these run at once without starting a Chromium.
+        """
+        from playwright.sync_api import sync_playwright
+
+        launch: dict[str, object] = {'headless': True}
+        if self._channel:
+            launch['channel'] = self._channel
+        if self._executable_path:
+            launch['executable_path'] = self._executable_path
+
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(**launch)  # type: ignore[arg-type]
+
+            try:
+                return self._read(browser, target)
+            finally:
+                browser.close()
 
     def _read(self, browser: object, target: str) -> FetchedPage:
         context = browser.new_context(  # type: ignore[attr-defined]

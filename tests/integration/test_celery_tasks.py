@@ -36,6 +36,10 @@ def services(monkeypatch):
     container.generator.choose_content.return_value = True
     container.generator.compile.return_value = True
     monkeypatch.setattr(tasks, 'build_services', lambda: container)
+    # The container is memoised for the life of the process now, so a test that
+    # did not clear it would be steering whichever one ran first.
+    tasks.forget_services()
+    monkeypatch.setattr(tasks, '_services', None, raising=False)
 
     # The burial talks to a broker; these tests are not about that.
     buried = MagicMock()
@@ -140,3 +144,64 @@ class TestCompileResume:
             tasks.compile_resume.apply(args=[7], throw=True)
 
         services.generator.fail.assert_called_once()
+
+
+class TestTheContainerIsBuiltOncePerProcess:
+    """The line that used to put a ceiling on the whole application.
+
+    ``build_services`` opens a connection pool, seeds two tables and -- with
+    ``MIGRATE_ON_BOOT`` on, which is how production runs -- takes
+    ``pg_advisory_lock`` on one constant key to run Alembic to head. Called per
+    task, that lock serialised every message in every worker: measured at ~245ms
+    each, eight concurrent set-ups took 3.5s of wall clock to do 8 x 245ms of
+    work, and adding workers could not widen it because the key is global.
+
+    So this is not a test about speed. It is a test about a lock, and the only
+    thing that keeps it honest is counting the calls.
+    """
+
+    def test_two_tasks_in_a_row_build_it_once(self, eager, monkeypatch):
+        builds = 0
+
+        def build():
+            nonlocal builds
+            builds += 1
+            container = MagicMock()
+            container.settings.task_max_retries = 3
+            container.generator.choose_content.return_value = True
+            container.generator.compile.return_value = True
+
+            return container
+
+        monkeypatch.setattr(tasks, 'build_services', build)
+        monkeypatch.setattr(tasks.compile_resume, 'delay', MagicMock())
+        tasks.forget_services()
+
+        tasks.choose_content.delay(1).get()
+        tasks.choose_content.delay(2).get()
+        tasks.compile_resume.delay(3).get()
+
+        assert builds == 1, 'the container is being rebuilt per message again'
+
+    def test_and_the_worker_builds_it_before_the_first_message(self, monkeypatch):
+        # At boot, where nobody is waiting -- rather than inside the first
+        # generation after a deploy, where somebody is.
+        built = MagicMock(return_value=MagicMock())
+        monkeypatch.setattr(tasks, 'build_services', built)
+        tasks.forget_services()
+
+        tasks._warm_services()
+
+        built.assert_called_once()
+
+    def test_a_database_that_is_not_up_yet_does_not_kill_the_worker(self, monkeypatch):
+        """A compose stack starts these together; refusing would be a crash loop."""
+        def refuse():
+            raise ConnectionError('the database is still starting')
+
+        monkeypatch.setattr(tasks, 'build_services', refuse)
+        tasks.forget_services()
+
+        tasks._warm_services()
+
+        assert tasks._services is None, 'a failed warm-up must not be cached'

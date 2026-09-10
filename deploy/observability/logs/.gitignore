@@ -1,3 +1,5 @@
 # The development server's own log, tailed by Promtail. Never committed: it is
 # a running record of one laptop's requests.
 *.log
+# Rotated copies of the same thing, for the same reason.
+*.log.*

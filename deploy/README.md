@@ -1,0 +1,118 @@
+# Deploying appli.lat
+
+The instance at `54.166.115.85` already runs a second application, and that one
+owns `:80` and `:443`. Everything unusual about this deployment follows from
+that single fact, so it is written down here rather than rediscovered.
+
+## The shape of it
+
+```
+                    :80 / :443
+                         |
+              the portfolio's nginx          <- one process owns the ports
+                    /          \
+        meetpatric.dev        appli.lat      <- server block from
+                                 |              deploy/nginx/appli.lat.conf
+                        +--------+--------+
+                        |                 |
+                   appli-api:5000    appli-web:80
+                   (Flask + Celery)  (the built SPA)
+```
+
+The two stacks meet on one Docker network, `appli-edge`, and nowhere else. The
+portfolio's nginx joins it to reach the two containers; the database, the
+broker and Redis are not on it and are not published, so nothing outside this
+compose project can reach them at all.
+
+`deploy/Caddyfile` still describes the same routing for a host where the ports
+are free. It is not what runs here.
+
+## First time
+
+Both repositories, as siblings -- `FRONTEND_PATH` is `../Appli-React`:
+
+```sh
+mkdir -p ~/appli && cd ~/appli
+git clone git@github.com:cspatric/Appli.git
+git clone git@github.com:cspatric/Appli-React.git
+```
+
+The network, created out of band because both stacks attach to it and neither
+one owns it:
+
+```sh
+docker network create appli-edge
+```
+
+The environment. `.env.production.example` is the list of what has to be set;
+`OIDC_REDIRECT_BASE`, `PUBLIC_URL` and `COOKIE_SECURE` are the three that are
+wrong by default on a laptop and fatal in production:
+
+```sh
+cd ~/appli/Appli
+cp .env.production.example .env
+$EDITOR .env
+```
+
+The certificate, before the server block exists -- nginx will not start with an
+`ssl_certificate` pointing at a file that is not there. The challenge is
+answered by the portfolio's catch-all on `:80`, which needs no change to serve
+a name it has never heard of:
+
+```sh
+docker run --rm \
+  -v meet-patric_certbot-etc:/etc/letsencrypt \
+  -v meet-patric_certbot-www:/var/www/certbot \
+  certbot/certbot certonly --webroot -w /var/www/certbot \
+  -d appli.lat -d www.appli.lat --agree-tos -m <you@example.com> --no-eff-email
+```
+
+Renewal needs no cron: the portfolio's certbot container already loops
+`certbot renew` over every lineage in that volume, and its nginx reloads on a
+timer.
+
+Then the stack, and the server block:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+The portfolio's `docker-compose.yml` mounts the vhost and joins the network:
+
+```yaml
+  web:
+    volumes:
+      - /home/ubuntu/appli/Appli/deploy/nginx/appli.lat.conf:/etc/nginx/conf.d/appli.lat.conf:ro
+    networks:
+      default: {}
+      appli-edge: {}
+
+networks:
+  appli-edge:
+    external: true
+```
+
+## Afterwards
+
+```sh
+cd ~/appli/Appli-React && git pull
+cd ~/appli/Appli        && git pull
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+Migrations run on boot under a lock (`MIGRATE_ON_BOOT=true`), so the API is
+what applies them and the workers wait for the port to answer.
+
+Changing `deploy/nginx/appli.lat.conf` needs no rebuild of anything -- it is a
+bind mount:
+
+```sh
+docker exec meet-patric-web nginx -t && docker exec meet-patric-web nginx -s reload
+```
+
+## What this machine cannot do
+
+Two cores and 2 GB of memory, shared with the other application. The overlay
+narrows both Celery pools and starts no observability stack for that reason. A
+second concurrent generation will swap. The fix is a bigger instance, not a
+smaller `--concurrency`.

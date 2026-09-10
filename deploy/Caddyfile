@@ -22,7 +22,7 @@ appli.lat, www.appli.lat {
 	# The API's paths are the ones listed, because the frontend's set is
 	# "everything else" — every route its router invents from now on lands on
 	# the application without this file being touched.
-	@api path /api/* /auth/* /appmax/* /openapi.json /docs /redoc /healthz /metrics
+	@api path /api/* /auth/* /appmax/* /mercadopago/* /openapi.json /docs /redoc /healthz /metrics
 
 	# `X-Forwarded-For`, `-Proto` and `-Host` are not set here on purpose:
 	# Caddy sends all three by default, and writing them out again earns a

@@ -1,0 +1,108 @@
+# The production overlay, for the instance that also runs something else.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Four things separate this from the development stack, and each of them is
+# something it would be wrong to leave as it is on a public address.
+#
+#   * Nothing is published to the world. Postgres, Redis and RabbitMQ bind
+#     0.0.0.0 in the base file, which is a convenience on a laptop and the
+#     database open to the internet on an EC2 instance. The API and the
+#     frontend keep a published port, on the loopback, so that `curl` over an
+#     SSH session still reaches them and nothing outside does.
+#
+#   * The two containers that serve traffic join a second network, where the
+#     edge can find them under names that cannot collide with the other
+#     application's services.
+#
+#   * Tracing is switched off. The exporter is configured by environment
+#     variable and the base file points it at `tempo:4318`, a host that does
+#     not exist in this deployment; left set, every span retries against
+#     nothing.
+#
+#   * The pools are narrower. The base file sizes them for a developer's
+#     machine -- two model calls and four LaTeX runs at once. This instance has
+#     two cores and shares them.
+#
+# The observability services are simply not started: five more containers on a
+# machine with 2 GB of memory is not a trade this deployment can make. They are
+# still in the base file, still work, and reaching Grafana is an SSH tunnel
+# away on a machine that can afford it.
+
+name: appli
+
+services:
+  # --- Nothing below answers from outside the host ---------------------------
+
+  postgres:
+    ports: !reset null
+
+  redis:
+    ports: !reset null
+
+  rabbitmq:
+    ports: !reset null
+
+  # --- What the edge talks to ------------------------------------------------
+
+  api:
+    ports: !override
+      - '127.0.0.1:${API_PORT:-5000}:5000'
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: ''
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - appli-api
+
+  web:
+    ports: !override
+      - '127.0.0.1:${WEB_PORT:-8080}:80'
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - appli-web
+
+  # --- The queues ------------------------------------------------------------
+
+  worker-generation:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: ''
+    command:
+      - celery
+      - -A
+      - entrypoints.celery_worker.app
+      - worker
+      - --queues=generation
+      # One, not two. Every slot here is a model call holding a connection for
+      # up to `LLM_TIMEOUT`, and the memory that costs is memory the second
+      # application on this host also wants.
+      - --concurrency=1
+      - --prefetch-multiplier=1
+      - --loglevel=INFO
+
+  worker-compilation:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: ''
+    command:
+      - celery
+      - -A
+      - entrypoints.celery_worker.app
+      - worker
+      - --queues=compilation
+      # Two, because there are two cores and LaTeX is the thing that uses them.
+      - --concurrency=2
+      - --prefetch-multiplier=1
+      - --loglevel=INFO
+
+networks:
+  # Created out of band rather than by this file, because the other end of it
+  # is the portfolio's nginx -- a container this compose project does not own
+  # and must not restart:
+  #
+  #     docker network create appli-edge
+  edge:
+    external: true
+    name: appli-edge

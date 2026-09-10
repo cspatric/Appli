@@ -89,6 +89,20 @@ EXPOSE 5000
 # and a restart would otherwise resurrect the counters of workers that are gone.
 ENV PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 
+# The directory the variable above names has to exist before the first metric
+# is constructed, and creating it in the `CMD` -- as this did -- covers exactly
+# the one service that does not override `command`. The other two are the
+# Celery workers, and both crash-looped on `FileNotFoundError` at import,
+# before reaching a task.
+#
+# An entrypoint runs whatever the command is, which is what makes it the right
+# place for a decision that is not the API's alone. It has to be declared here
+# rather than in the `app` stage below: an `ENTRYPOINT` in a stage that
+# inherited its `CMD` resets that `CMD` to empty, and the API answered by
+# starting nothing and exiting 0.
+COPY --chmod=755 deploy/app-entrypoint.sh /usr/local/bin/app-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/app-entrypoint.sh"]
+
 # Threads, and the reason is the shape of what this server does rather than a
 # preference between worker classes.
 #
@@ -138,19 +152,10 @@ CMD ["pytest", "tests/unit", "tests/integration", "-q"]
 
 # --- Application -------------------------------------------------------------
 #
-# Last on purpose, and it adds almost nothing. A build with no `--target` gets the
+# Last on purpose, and it adds nothing. A build with no `--target` gets the
 # final stage, so putting the tests above this one is what makes plain
 # `docker build .` -- and every compose service that names no target -- produce
 # the production image. With the order the other way round the API container
 # starts, inherits pytest's CMD, and reports itself unhealthy while trying to
 # run a test suite that is not in the image.
 FROM base AS app
-
-# The directory the base image's `PROMETHEUS_MULTIPROC_DIR` names has to exist
-# before the first metric is constructed, and it was created by the `CMD` --
-# which is exactly the line a service overriding `command` never runs. Both
-# Celery workers do, and both crash-looped on `FileNotFoundError` at import,
-# before reaching a task. An entrypoint runs whatever the command is, which is
-# what makes it the right place for a decision that is not the API's alone.
-COPY --chmod=755 deploy/app-entrypoint.sh /usr/local/bin/app-entrypoint.sh
-ENTRYPOINT ["/usr/local/bin/app-entrypoint.sh"]

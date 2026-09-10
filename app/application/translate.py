@@ -135,7 +135,14 @@ class Translator:
 
         try:
             answer = self._chain.structure(
-                self._prompt(texts, into=into, source=source), translation_schema()
+                self._prompt(texts, into=into, source=source),
+                translation_schema(),
+                # An answer that came back in the language it went in is not a
+                # translation, however well shaped it is. Refusing it here hands
+                # the question to the next model instead of storing the original
+                # under another language's name -- which is what used to happen,
+                # and what made a Portuguese interface show an English reading.
+                accept=lambda payload: _translated(payload, texts),
             )
         except Exception as failure:  # noqa: BLE001 - a translation is a nicety
             # Deliberately swallowed. The document exists in the language it was
@@ -171,18 +178,52 @@ class Translator:
             f'Translate the {len(texts)} numbered strings below from '
             f'{LANGUAGE_NAMES[source]} into '
             f'{LANGUAGE_NAMES[into]}.\n\n'
+            f'Every string comes back written in {LANGUAGE_NAMES[into]}. This is a '
+            'translation, not a review: a sentence thick with product names is still a '
+            'sentence, and returning it as it arrived is not an answer.\n\n'
             'Rules:\n'
             f'- Return exactly {len(texts)} strings, in the same order. Never merge, split, '
             'reorder or drop one.\n'
-            '- Leave proper nouns alone: company names, product names, technologies, '
-            'frameworks, certifications and people.\n'
+            '- Keep proper nouns as they are -- company names, product names, technologies, '
+            'frameworks, certifications and people -- and translate the sentence around '
+            'them.\n'
             '- Leave numbers, dates, periods and URLs exactly as they are.\n'
             '- Keep the register: these are lines from a résumé and notes written to the '
             'candidate. Translate them as a professional writing in that language would, '
-            'not word for word.\n'
-            '- A string that is already in the target language comes back unchanged.\n\n'
+            'not word for word.\n\n'
             f'STRINGS\n{numbered}'
         )
+
+
+#: Long enough that coming back byte-identical means the model did not try.
+#: Short strings legitimately survive translation -- "Senior", "Python", "2024"
+#: -- so they cannot be evidence either way.
+ECHO_LENGTH = 24
+
+
+def _translated(payload: Any, texts: list[str]) -> bool:
+    """Whether this answer looks like a translation rather than an echo.
+
+    The cheapest models in the chain will sometimes return the input unchanged,
+    especially for a string dense with product names -- it reads to them as a
+    thing to leave alone. The shape is perfect and the content is the question.
+
+    The test is deliberately weak: *one* long string that changed is enough.
+    Asking for more would fail honest answers, because a sentence can survive
+    translation nearly intact, and the cost of a false negative is a language
+    the page does not offer.
+    """
+    got = [str(item) for item in (payload.get('texts') or [])]
+
+    if len(got) != len(texts):
+        # Length is checked again by the caller, which knows what to say about
+        # it. Here it only means this answer cannot be judged.
+        return True
+
+    long_ones = [(before, after) for before, after in zip(got, texts, strict=True)
+                 if len(after.strip()) >= ECHO_LENGTH]
+
+    return not long_ones or any(before != after for before, after in long_ones)
 
 
 def _collect(

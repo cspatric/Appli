@@ -206,7 +206,11 @@ class ReadPosting:
             # `payload` hands back the original when it could not translate.
             # Storing that would claim a translation exists, and the panel
             # would show the wrong language under the right heading.
-            if translated is not spoken:
+            # By value, not by identity. `payload` hands back the same object
+            # when it refuses, so `is not` caught the old failure -- but an
+            # answer rebuilt from an echo is a different object holding the same
+            # words, and storing that claimed a translation that does not exist.
+            if translated is not spoken and translated != spoken:
                 made[code] = translated
 
         return made

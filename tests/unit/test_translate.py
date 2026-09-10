@@ -8,6 +8,7 @@ alone, and that an answer which does not line up replaces nothing.
 from __future__ import annotations
 
 from app.application.translate import MAX_STRINGS, Translator
+from app.domain.errors import AllProvidersFailed
 from app.domain.models import ModelUsage
 from app.infrastructure.llm.chain import ChainAnswer
 
@@ -42,7 +43,11 @@ class StubChain:
     def is_available(self) -> bool:
         return self._available
 
-    def structure(self, prompt, schema, system=None):
+    def structure(self, prompt, schema, system=None, avoid='', accept=None):
+        # `accept` is honoured rather than ignored: the real chain hands a
+        # refused answer to the next provider, and a double that swallows the
+        # callback is a double that cannot fail the way the thing it stands in
+        # for fails.
         self.prompt = prompt
 
         if self.failure is not None:
@@ -54,7 +59,12 @@ class StubChain:
         if texts is None:
             texts = [line.upper() for line in _strings(prompt)]
 
-        return ChainAnswer(payload={'texts': texts}, provider='nova', usage=self.usage)
+        payload = {'texts': texts}
+
+        if accept is not None and not accept(payload):
+            raise AllProvidersFailed('no model answered')
+
+        return ChainAnswer(payload=payload, provider='nova', usage=self.usage)
 
 
 def _strings(prompt: str) -> list[str]:

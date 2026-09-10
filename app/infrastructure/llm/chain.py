@@ -14,7 +14,7 @@ knows nothing about httpx, keys or endpoints.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,6 +62,7 @@ class ProviderChain:
         schema: dict[str, Any],
         system: str | None = None,
         avoid: str = '',
+        accept: Callable[[dict[str, Any]], bool] | None = None,
     ) -> ChainAnswer:
         """Ask for the object in the schema's shape and report who delivered it.
 
@@ -74,6 +75,13 @@ class ProviderChain:
         scoring, because a model rates its own output higher. Last rather than
         never: on a chain with one configured link, a judgement from the author
         beats no judgement at all, and the answer says who gave it.
+
+        ``accept`` is the same idea one step further in. Escaping the *shape* is
+        already a failure here; ``accept`` lets a caller say that an answer of
+        the right shape is still not an answer, and hand the question to the next
+        model. It exists because the cheapest links will occasionally return the
+        input: a translation that comes back in the language it went in is
+        shaped perfectly and is not a translation.
         """
         attempts: dict[str, str] = {}
         ordered = sorted(self._providers, key=lambda provider: provider.name == avoid)
@@ -89,6 +97,9 @@ class ProviderChain:
 
                 if not answer.payload:
                     raise ValueError('the answer came back empty')
+
+                if accept is not None and not accept(answer.payload):
+                    raise ValueError('the answer did not do what was asked')
 
                 return ChainAnswer(
                     payload=answer.payload, provider=provider.name, usage=answer.usage

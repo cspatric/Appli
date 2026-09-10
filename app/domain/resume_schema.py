@@ -156,8 +156,61 @@ def resume_schema() -> dict[str, Any]:
                     'How well the profile you were given fits this posting, 0 to 10. Judge '
                     'against that profile and not against an ideal candidate: 10 is "this '
                     'profile is what the posting asks for", 5 is "half of it", 0 is "a '
-                    'different field".'
+                    'different field". The application recomputes this from `match_parts` '
+                    'and only falls back to your number when those are missing, so spend '
+                    'the judgement there.'
                 ),
+            },
+            'match_parts': {
+                'type': 'array',
+                'description': (
+                    'The same judgement, split four ways. Exactly these four `part` values, '
+                    'each once: `skills`, `experience`, `profile`, `edge`.\n'
+                    '\n'
+                    '  skills      the tools, languages and practices the posting names.\n'
+                    '  experience  the work history: scope, responsibility, years.\n'
+                    '  profile     how the person fits the shape of the role and the team '
+                    'the posting describes.\n'
+                    '  edge        the nice-to-haves. What the posting calls preferred, '
+                    'desirable, a plus, a bonus.\n'
+                    '\n'
+                    'Weigh each one on its own, against the profile you were given. A low '
+                    '`edge` is not a bad candidate: it is a candidate without the optional '
+                    'extras, which is most candidates. The application weighs these into '
+                    'the headline itself, and it weighs `edge` least on purpose.'
+                ),
+                'minItems': 4,
+                'maxItems': 4,
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'part': {
+                            'type': 'string',
+                            'enum': ['skills', 'experience', 'profile', 'edge'],
+                        },
+                        'score': {
+                            'type': 'integer',
+                            'description': (
+                                '0 to 10 for that part alone. Judge it against the profile '
+                                'you were given, not against an ideal candidate.'
+                            ),
+                            'minimum': 0,
+                            'maximum': 10,
+                        },
+                        'note': {
+                            'type': 'string',
+                            'description': (
+                                'At most twelve words on why that number, written to the '
+                                'person reading it and in the language of the resume. It '
+                                'is printed under a small ring, so '
+                                '"Cobre o back-end, falta observabilidade" fits and a '
+                                'sentence does not.'
+                            ),
+                            'maxLength': 70,
+                        },
+                    },
+                    'required': ['part', 'score', 'note'],
+                },
             },
             'match_summary': {
                 'type': 'string',
@@ -171,7 +224,7 @@ def resume_schema() -> dict[str, Any]:
                     'Up to four things in the profile this posting asks for. ONE THING '
                     'EACH, at most twelve words: a technology, a responsibility, a number '
                     'of years. Never a dump of every skill in the profile. No numbering '
-                    'and no bullet characters — the page draws the list, so "(1) Python" '
+                    'and no bullet characters, the page draws the list, so "(1) Python" '
                     'arrives on screen as "(1) Python".'
                 ),
                 'maxItems': 4,
@@ -183,13 +236,25 @@ def resume_schema() -> dict[str, Any]:
                     'Every named thing the posting asks for that the profile does not '
                     'show, up to twelve. Named, not softened: this is the list somebody '
                     'acts on, and it feeds a learning roadmap. Go through the posting and '
-                    'list each one separately — every tool, platform, certification, '
+                    'list each one separately, every tool, platform, certification, '
                     'integration and domain it names. A posting mentioning Gong, Guru, '
                     'DocuSign, Salesforce Flow and two certifications has six gaps, not '
                     'two certifications and "some CRM tooling". Do not stop early when '
                     'there are more: a short list reads as "you are nearly there", which '
-                    'is a lie when the posting names a dozen. Leave out only what the '
-                    'profile genuinely covers.'
+                    'is a lie when the posting names a dozen.\n'
+                    '\n'
+                    'ANYWHERE IN THE PROFILE COUNTS. A technology named in a project\'s '
+                    'technology list is in the profile. It does not have to appear under '
+                    'skills, and it does not have to have a paragraph about it. If the '
+                    'word is there, it is not a gap, say it is thin under `weight` if you '
+                    'must, but do not put it on this list. Somebody reading "you are '
+                    'missing Terraform" about a CV that names Terraform stops trusting '
+                    'every other line on the page.\n'
+                    '\n'
+                    'Lead with what can be learned. This list is read by somebody deciding '
+                    'what to do this month, and half of it being things that take a degree '
+                    'or five more years makes the other half unreadable. Put the `skill` '
+                    'items first and let them be the bulk of it.'
                 ),
                 'maxItems': 12,
                 'items': {
@@ -201,7 +266,7 @@ def resume_schema() -> dict[str, Any]:
                                 'ONE missing skill, named as the posting names it, at most '
                                 'six words. One per item: "HubSpot" and "Salesforce" are '
                                 'two gaps, not one called "HubSpot and Salesforce '
-                                'integrations". Copied verbatim — "Salesforce Platform '
+                                'integrations". Copied verbatim, "Salesforce Platform '
                                 'Developer I" is a certification, not a phrase to reword.'
                             ),
                             'maxLength': 60,
@@ -209,19 +274,48 @@ def resume_schema() -> dict[str, Any]:
                         'why': {
                             'type': 'string',
                             'description': (
-                                'One sentence on why this one is worth learning FOR THIS '
-                                'CANDIDATE: name something concrete from their profile that '
-                                'it builds on, and what it would open up. It has to be '
-                                'specific enough that it could not be said about somebody '
-                                'else. "Is required for the role and is not present in the '
-                                "candidate's profile\" is FORBIDDEN — that is the definition "
-                                'of a gap, not a reason, and this list already says it about '
+                                'One sentence on why this one is worth learning, written '
+                                'TO the person reading it, in the second person. Name '
+                                'something concrete from THEIR OWN profile that it builds '
+                                'on, and what it would open up: "voce ja usa Salesforce '
+                                'todo dia, e o Gong senta em cima dele", not "o perfil usa '
+                                'Salesforce". Say "seu", "voce", "your", "you". Never "the '
+                                'profile", "the candidate", "o perfil" or "o candidato": '
+                                'they are the one holding the page, and writing about them '
+                                'in the third person reads as a report filed on somebody '
+                                'else.\n'
+                                '\n'
+                                'It has to be specific enough that it could not be said '
+                                'about anybody else. "Is required for the role and is not in '
+                                'your profile" is FORBIDDEN: that is the definition of a '
+                                'gap, not a reason, and this list already says it about '
                                 'every item on it. A definition of the technology is equally '
                                 'useless.'
                             ),
                         },
+                        'kind': {
+                            'type': 'string',
+                            'description': (
+                                'What kind of thing this is, which decides how the page '
+                                'draws it and whether it can go on a learning roadmap.\n'
+                                '\n'
+                                '  skill       something that can be learned and shown: a '
+                                'tool, a language, a framework, a practice. Terraform, '
+                                'Kubernetes, GraphQL, writing tests.\n'
+                                '  credential  a certification or a degree. Earned on '
+                                "somebody else's schedule.\n"
+                                '  exposure    time or a setting: years of seniority, an '
+                                'industry, "startup experience", "healthcare domain". Not '
+                                'something anybody can go and do this month.\n'
+                                '\n'
+                                'Be honest about which is which, a `skill` mislabelled '
+                                'as `exposure` is a thing somebody could have done and was '
+                                'told not to bother with.'
+                            ),
+                            'enum': ['skill', 'credential', 'exposure'],
+                        },
                     },
-                    'required': ['skill'],
+                    'required': ['skill', 'kind'],
                 },
             },
             'coverage': {
@@ -230,7 +324,7 @@ def resume_schema() -> dict[str, Any]:
                     'The four to six areas this posting is really about, each scored twice: '
                     'how hard the POSTING leans on it, and how much the CANDIDATE PROFILE '
                     'shows of it. Drawn as two outlines over each other beside the finished '
-                    'page, so it only says something where the two disagree — six areas '
+                    'page, so it only says something where the two disagree, six areas '
                     'scored 8 and 8 is a shape with nothing in it. Take the areas from the '
                     'posting itself, not from a fixed list: a Salesforce admin role has '
                     '"Sales Cloud", "Automation", "Reporting", "Integrations", not "hard '
@@ -273,14 +367,14 @@ def resume_schema() -> dict[str, Any]:
             'odds': {
                 'type': 'integer',
                 'description': (
-                    'The chance this candidate is called for an interview off THIS '
+                    'The chance the person reading this is called for an interview off THIS '
                     'resume for THIS posting, 0 to 100. Not the same judgement as '
                     '`match_score`: that one asks how well the page answers the advert, '
                     'this one asks what happens when it lands on a pile with everybody '
                     "else's. Weigh the must-haves that are missing, the seniority "
                     'distance, and how many people plausibly clear the bar for a posting '
                     'like this one. Be honest rather than kind: a perfect answer to a '
-                    'posting that names two certifications the candidate does not hold '
+                    'posting that names two certifications they do not hold '
                     'is not 90. Most real applications sit between 15 and 70.'
                 ),
                 'minimum': 0,
@@ -289,7 +383,7 @@ def resume_schema() -> dict[str, Any]:
             'tips': {
                 'type': 'array',
                 'description': (
-                    'Between four and six short questions this candidate would actually '
+                    'Between four and six short questions the person reading this would actually '
                     'ask before sending this application, each answered. They are printed '
                     'above the page as a two-column FAQ. Written for this person and this '
                     'posting: what to say in the message that goes with it, which gap to '
@@ -306,7 +400,7 @@ def resume_schema() -> dict[str, Any]:
                         'question': {
                             'type': 'string',
                             'description': (
-                                'The question, as the candidate would ask it, at most '
+                                'The question, as they would ask it, at most '
                                 'seventy characters. It is a heading in a narrow column.'
                             ),
                             'maxLength': 90,
@@ -315,8 +409,9 @@ def resume_schema() -> dict[str, Any]:
                             'type': 'string',
                             'description': (
                                 'Two or three sentences answering it, naming something '
-                                'concrete from the profile or the posting. Advice that '
-                                'would fit any other candidate is not an answer.'
+                                'concrete from their own profile or from the posting, '
+                                'and addressed to them in the second person. Advice that '
+                                'would fit anybody else is not an answer.'
                             ),
                         },
                     },
@@ -393,6 +488,10 @@ def resume_schema() -> dict[str, Any]:
             'strengths',
             'match_score',
             'match_summary',
+            # The four parts, for the same reason the two above are required:
+            # the headline is computed from them, so an answer without them is
+            # an answer that falls back to a number nobody weighted.
+            'match_parts',
             # Both are printed above the page rather than under it, so a
             # missing one is a hole at the top of the screen rather than a
             # section that quietly does not appear.
@@ -507,7 +606,7 @@ POSTING_INSIGHT_SCHEMA: dict[str, Any] = {
         'seniority': {
             'type': 'string',
             'description': (
-                'The seniority in one word or two, in the language asked for — a chip '
+                'The seniority in one word or two, in the language asked for. A chip '
                 'reading "senior" under a Portuguese heading reads as a bug.'
             ),
         },
@@ -523,7 +622,7 @@ POSTING_INSIGHT_SCHEMA: dict[str, Any] = {
             'description': (
                 'Bottom of the pay range, as a number with no currency symbol or '
                 'separators. NEVER 0 and never omitted. When the posting states a range, '
-                'quote it. When it does not — which is most postings — estimate the '
+                'quote it. When it does not, which is most postings, estimate the '
                 'going rate for this role, at this seniority, in this location, and give '
                 'that. An estimate you are unsure of is worth more here than nothing: '
                 'somebody is deciding whether this vacancy is worth their time, and "no '
@@ -540,7 +639,7 @@ POSTING_INSIGHT_SCHEMA: dict[str, Any] = {
         'pay_currency': {
             'type': 'string',
             'description': (
-                'Three-letter code: BRL, USD, EUR. Guess it from where the job is — a '
+                'Three-letter code: BRL, USD, EUR. Guess it from where the job is, a '
                 'remote role advertised by a US company pays USD unless it says otherwise.'
             ),
         },

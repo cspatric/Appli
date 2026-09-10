@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+from .house_style import plain_tree
 from .resume_templates import DEFAULT_TEMPLATE
 
 
@@ -302,6 +303,10 @@ def _coverage(raw: Any) -> list[dict[str, Any]]:
 MAX_GAPS_ON_A_RESUME = 12
 
 
+#: What a gap is, which decides whether it can go on a roadmap. See the schema.
+GAP_KINDS = frozenset({'skill', 'credential', 'exposure'})
+
+
 def _gaps_of(raw: Any) -> list[dict[str, str]]:
     """The missing skills, each with the reason it is worth closing.
 
@@ -318,13 +323,92 @@ def _gaps_of(raw: Any) -> list[dict[str, str]]:
         if isinstance(item, dict):
             skill = str(item.get('skill') or '').strip()
             why = str(item.get('why') or '').strip()
+            kind = str(item.get('kind') or '').strip().lower()
         else:
-            skill, why = str(item).strip(), ''
+            skill, why, kind = str(item).strip(), '', ''
 
         if skill:
-            found.append({'skill': skill, 'why': why})
+            # `skill` when the model did not say, because that is what the page
+            # can act on: an unlabelled gap drawn as a credential would offer a
+            # roadmap step for something nobody can study for.
+            found.append({
+                'skill': skill,
+                'why': why,
+                'kind': kind if kind in GAP_KINDS else 'skill',
+            })
 
     return found
+
+
+#: The four parts of a match, and what each is worth in the headline.
+#:
+#: Weighted rather than averaged, and the order is the point. What somebody can
+#: change decides most of the number: a skill is a weekend, a job is a year, a
+#: degree or a decade in an industry is neither. The version before this asked
+#: one model call for one number, and it read a missing nice-to-have the same
+#: way it read a missing core skill -- so a profile that covered the stack
+#: scored 30% because it had no startup on it and the degree said Software
+#: Engineering rather than Computer Science. Neither is something to go and fix,
+#: and a number driven by them is a number that only tells somebody to give up.
+#:
+#: `edge` is a tenth deliberately. It is the posting's own "preferred" and
+#: "nice to have" list, and most candidates for most postings have little of it.
+MATCH_WEIGHTS: dict[str, float] = {
+    'skills': 0.40,
+    'experience': 0.30,
+    'profile': 0.20,
+    'edge': 0.10,
+}
+
+
+def _match_parts(raw: Any) -> list[dict[str, Any]]:
+    """The four scored parts, clamped, keeping only the ones we asked for."""
+    if not isinstance(raw, list):
+        return []
+
+    found: dict[str, dict[str, Any]] = {}
+
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+
+        part = str(item.get('part') or '').strip().lower()
+
+        # Unknown names are dropped rather than kept: the page draws one ring
+        # per known part, and a fifth would have nowhere to go.
+        if part not in MATCH_WEIGHTS or part in found:
+            continue
+
+        found[part] = {
+            'part': part,
+            'score': _axis(item.get('score')),
+            'note': str(item.get('note') or '').strip(),
+        }
+
+    # In the declared order, so the rings are drawn the same way every time
+    # rather than in whatever order the model happened to answer.
+    return [found[part] for part in MATCH_WEIGHTS if part in found]
+
+
+def _headline(parts: list[dict[str, Any]], fallback: int) -> int:
+    """The one number, from the four.
+
+    Computed here rather than asked for, which is what makes the weighting a
+    rule instead of a request. A model asked to "weigh the nice-to-haves less"
+    sometimes does; arithmetic always does.
+
+    Weighted over the parts that came back rather than over all four, so three
+    good parts and a missing one is not silently a tenth off. With none of them
+    the model's own number stands, which is what an older stored résumé has.
+    """
+    usable = [one for one in parts if one['part'] in MATCH_WEIGHTS]
+
+    if not usable:
+        return fallback
+
+    total = sum(MATCH_WEIGHTS[one['part']] for one in usable)
+
+    return _axis(sum(one['score'] * MATCH_WEIGHTS[one['part']] for one in usable) / total)
 
 
 def _axis(raw: Any) -> int:
@@ -370,6 +454,10 @@ class ResumeContent:
     #: of the work a credit pays for.
     match_score: int = 0
     match_summary: str = ''
+    #: ``{part, score, note}`` for each of `skills`, `experience`, `profile` and
+    #: `edge`. The headline above is computed from these -- see `MATCH_WEIGHTS`
+    #: for the weights and why they are not equal.
+    match_parts: list[dict[str, Any]] = field(default_factory=list)
     #: Up to four things the profile already covers that this posting asks for.
     strengths: list[str] = field(default_factory=list)
     #: ``{skill, why}``: what the posting asks for that the profile does not
@@ -393,6 +481,19 @@ class ResumeContent:
     @classmethod
     def from_model_output(cls, payload: dict[str, Any]) -> ResumeContent:
         """Build from the object a provider returned, ignoring extra keys."""
+        # Every string in it, dash free, before anything reads one. The prompt
+        # asks for the same thing and a model mostly complies; `mostly` is the
+        # reason this is here and not only there. Done once over the whole
+        # payload rather than field by field, because the bullets live inside
+        # `experience` and the notes inside `annotations`, and both are read
+        # through as lists -- so the fields somebody remembered would be clean
+        # and the ones inside them would not.
+        payload = plain_tree(payload)
+
+        # Read before the constructor because two fields are built from it: the
+        # parts themselves, and the headline weighed out of them.
+        parts = _match_parts(payload.get('match_parts'))
+
         return cls(
             title=str(payload.get('title') or ''),
             summary=str(payload.get('summary') or ''),
@@ -402,8 +503,9 @@ class ResumeContent:
             education=list(payload.get('education') or []),
             certificates=list(payload.get('certificates') or []),
             rationale=str(payload.get('rationale') or ''),
-            match_score=_axis(payload.get('match_score')),
+            match_score=_headline(parts, _axis(payload.get('match_score'))),
             match_summary=str(payload.get('match_summary') or ''),
+            match_parts=parts,
             strengths=[
                 str(line).strip()
                 for line in (payload.get('strengths') or [])
@@ -442,6 +544,7 @@ class ResumeContent:
             'annotations': self.annotations,
             'match_score': self.match_score,
             'match_summary': self.match_summary,
+            'match_parts': self.match_parts,
             # These two were missing, and the page above them was cheerful
             # about it: an absent list and an empty one are the same thing to a
             # reader, so "nothing the vacancy asks for is missing from your

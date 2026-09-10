@@ -146,6 +146,32 @@ class SkillGap(BaseModel):
 
     skill: str
     why: str = Field(default='', description='Empty when the model did not say.')
+    kind: str = Field(
+        default='skill',
+        description=(
+            'What kind of thing it is, which decides whether a roadmap can honestly '
+            'offer a step for it. `skill` can be learned and shown; `credential` is a '
+            "certification or a degree, earned on somebody else's schedule; `exposure` "
+            'is time or a setting -- years of seniority, an industry, "startup '
+            'experience". Defaults to `skill`, which is the forgiving direction: a '
+            'skill drawn as a credential is something somebody could have done and was '
+            'told not to bother with.'
+        ),
+    )
+
+
+class MatchPart(BaseModel):
+    """One of the four things the headline match is weighed out of.
+
+    The score on its own was a number with no handle -- 30% says how far away
+    without saying from what, or which part of it is worth doing something
+    about. Split, the same evidence says the skills are there and the seniority
+    is short, which is a different message.
+    """
+
+    part: str = Field(description='`skills`, `experience`, `profile` or `edge`.')
+    score: int = Field(ge=0, le=10, description='0 to 10 for that part alone.')
+    note: str = Field(default='', description='At most a dozen words on why that number.')
 
 
 class InsightReading(BaseModel):
@@ -305,6 +331,16 @@ class ResumeContentModel(BaseModel):
         ),
     )
     match_summary: str = Field(default='', description='One sentence on why that score.')
+    match_parts: list[MatchPart] = Field(
+        default_factory=list,
+        description=(
+            'The four parts `match_score` is weighed out of: skills, experience, '
+            'profile and the posting\'s own nice-to-haves. The weights live on the '
+            'server and are not equal -- what somebody can change decides most of the '
+            'number, and the nice-to-haves move it least. Empty on a résumé generated '
+            'before this existed, where `match_score` is the number the model gave.'
+        ),
+    )
     strengths: list[str] = Field(
         default_factory=list,
         description='Up to four things the profile already covers that this posting asks for.',

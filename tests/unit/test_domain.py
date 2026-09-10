@@ -203,3 +203,158 @@ class TestSettings:
         monkeypatch.setenv('LLM_CHAIN', 'claude,typo,gemini')
 
         assert Settings().chain == ('claude', 'typo', 'gemini')
+
+
+class TestTheMatchIsWeighedRatherThanGuessed:
+    """What the headline percentage is made of, and what can move it.
+
+    One model call used to answer one number for "how well does this profile
+    fit". It read a missing nice-to-have the same way it read a missing core
+    skill, so a profile covering the whole stack came back at 3/10 because the
+    posting preferred a Computer Science degree, five years instead of one, a
+    startup on the CV and time in healthcare. Not one of those is something to
+    go and fix this month, and a score driven by them only tells somebody to
+    give up.
+
+    The model scores four parts now and the arithmetic here makes the headline.
+    Asking a model to weigh nice-to-haves less sometimes works; multiplying by
+    0.1 always does.
+    """
+
+    @staticmethod
+    def _score(skills: int, experience: int, profile: int, edge: int) -> int:
+        from app.domain.models import ResumeContent
+
+        return ResumeContent.from_model_output({
+            'match_score': 0,
+            'match_parts': [
+                {'part': 'skills', 'score': skills, 'note': ''},
+                {'part': 'experience', 'score': experience, 'note': ''},
+                {'part': 'profile', 'score': profile, 'note': ''},
+                {'part': 'edge', 'score': edge, 'note': ''},
+            ],
+        }).match_score
+
+    def test_the_nice_to_haves_barely_move_it(self):
+        # The whole complaint, as a number. A candidate with none of the
+        # optional extras and one with all of them differ by a point.
+        without = self._score(8, 4, 6, 0)
+        with_all = self._score(8, 4, 6, 10)
+
+        assert with_all - without <= 1
+
+    def test_while_the_skills_move_it_most(self):
+        # Because that is the half somebody can act on between now and Friday.
+        from app.domain.models import MATCH_WEIGHTS
+
+        assert MATCH_WEIGHTS['skills'] > MATCH_WEIGHTS['experience']
+        assert MATCH_WEIGHTS['experience'] > MATCH_WEIGHTS['profile']
+        assert MATCH_WEIGHTS['profile'] > MATCH_WEIGHTS['edge']
+
+        base = self._score(8, 4, 6, 1)
+        assert self._score(3, 4, 6, 1) < base
+
+    def test_covering_the_stack_is_not_a_failing_grade(self):
+        # The reported case: the stack is covered, the seniority is short, the
+        # domain is new and there are no optional extras at all.
+        assert self._score(8, 4, 6, 1) >= 5
+
+    def test_the_weights_are_a_whole(self):
+        from app.domain.models import MATCH_WEIGHTS
+
+        assert sum(MATCH_WEIGHTS.values()) == pytest.approx(1.0)
+
+    def test_a_part_that_did_not_come_back_does_not_cost_its_weight(self):
+        from app.domain.models import ResumeContent
+
+        # Weighed over what arrived. Three tens and a missing fourth is ten,
+        # not nine -- an absent part is unknown, not zero.
+        content = ResumeContent.from_model_output({
+            'match_score': 0,
+            'match_parts': [
+                {'part': 'skills', 'score': 10, 'note': ''},
+                {'part': 'experience', 'score': 10, 'note': ''},
+                {'part': 'profile', 'score': 10, 'note': ''},
+            ],
+        })
+
+        assert content.match_score == 10
+
+    def test_and_an_older_resume_keeps_the_number_it_was_stored_with(self):
+        from app.domain.models import ResumeContent
+
+        # Everything generated before this existed has a headline and no parts.
+        # Recomputing from nothing would rewrite history as zero.
+        assert ResumeContent.from_model_output({'match_score': 7}).match_score == 7
+
+    def test_the_parts_come_back_in_one_order_however_they_arrive(self):
+        from app.domain.models import ResumeContent
+
+        # The page draws one ring per part, left to right. Ordered by the model
+        # they would swap places between two generations of the same résumé.
+        content = ResumeContent.from_model_output({
+            'match_score': 0,
+            'match_parts': [
+                {'part': 'edge', 'score': 1, 'note': ''},
+                {'part': 'profile', 'score': 2, 'note': ''},
+                {'part': 'skills', 'score': 3, 'note': ''},
+                {'part': 'experience', 'score': 4, 'note': ''},
+            ],
+        })
+
+        assert [one['part'] for one in content.match_parts] == [
+            'skills', 'experience', 'profile', 'edge',
+        ]
+
+
+class TestAGapSaysWhetherItCanBeLearned:
+    """Which gaps a roadmap can honestly offer a step for.
+
+    The list feeds "add to roadmap", and it was filling with things no roadmap
+    reaches: a Computer Science degree when the profile has Software
+    Engineering, "startup experience", "healthcare domain", five years instead
+    of one. Offering somebody a study plan for a decade in an industry is the
+    product telling them to come back later.
+
+    So each gap says what kind of thing it is, and the page can lead with the
+    half somebody could start on tonight.
+    """
+
+    def test_each_one_is_labelled(self):
+        from app.domain.models import ResumeContent
+
+        content = ResumeContent.from_model_output({'gaps': [
+            {'skill': 'Terraform', 'why': 'x', 'kind': 'skill'},
+            {'skill': 'AWS Solutions Architect', 'why': 'y', 'kind': 'credential'},
+            {'skill': 'Healthcare domain', 'why': 'z', 'kind': 'exposure'},
+        ]})
+
+        assert [one['kind'] for one in content.gaps] == ['skill', 'credential', 'exposure']
+
+    def test_an_unlabelled_one_is_treated_as_learnable(self):
+        from app.domain.models import ResumeContent
+
+        # The forgiving direction on purpose. A skill drawn as a credential is
+        # a thing somebody could have done and was told not to bother with; a
+        # credential drawn as a skill is a roadmap step that reads oddly.
+        content = ResumeContent.from_model_output({'gaps': [{'skill': 'Kubernetes'}]})
+
+        assert content.gaps[0]['kind'] == 'skill'
+
+    def test_and_so_is_a_word_the_model_invented(self):
+        from app.domain.models import ResumeContent
+
+        content = ResumeContent.from_model_output({
+            'gaps': [{'skill': 'Terraform', 'kind': 'somewhat-hard'}],
+        })
+
+        assert content.gaps[0]['kind'] == 'skill'
+
+    def test_a_plain_string_still_becomes_a_gap(self):
+        from app.domain.models import ResumeContent
+
+        # A model that answers with strings rather than objects loses the
+        # reason, not the gap.
+        content = ResumeContent.from_model_output({'gaps': ['GraphQL']})
+
+        assert content.gaps == [{'skill': 'GraphQL', 'why': '', 'kind': 'skill'}]

@@ -357,7 +357,11 @@ class TestTheJudgementSurvivesBeingStored:
         assert stored['match_score'] == 4
         assert stored['match_summary'] == 'Half of it.'
         assert stored['strengths'] == ['FastAPI']
-        assert stored['gaps'] == [{'skill': 'Kafka', 'why': 'You already queue with Celery.'}]
+        # `kind` comes back on every gap, defaulted when the model did not say:
+        # it is what decides whether a roadmap can honestly offer a step for it.
+        assert stored['gaps'] == [
+            {'skill': 'Kafka', 'why': 'You already queue with Celery.', 'kind': 'skill'},
+        ]
         assert len(stored['coverage']) == 3
 
     def test_and_comes_back_out_of_it_unchanged(self):
@@ -374,7 +378,7 @@ class TestTheJudgementSurvivesBeingStored:
         again = ResumeContent.from_dict(content.as_dict())
 
         assert again.strengths == ['One', 'Two']
-        assert again.gaps == [{'skill': 'Terraform', 'why': 'Because.'}]
+        assert again.gaps == [{'skill': 'Terraform', 'why': 'Because.', 'kind': 'skill'}]
         assert again.match_score == 7
 
     def test_the_schema_will_not_accept_silence_about_either_list(self):

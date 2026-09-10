@@ -47,6 +47,14 @@ class TestResponseHeaders:
         assert "frame-src 'self'" in policy
         assert "frame-ancestors 'self'" in policy
 
+    def test_and_the_worker_the_pdf_viewer_parses_in(self, client):
+        # `pdf.js` starts its parser either from our own asset or from a blob
+        # built out of it, depending on the browser. Refuse the second and the
+        # résumé does not draw on the phones that take that path.
+        policy = client.get('/').headers['Content-Security-Policy']
+
+        assert "worker-src 'self' blob:" in policy
+
     def test_the_docs_get_their_own_policy_without_loosening_the_others(self, client):
         policy = client.get('/docs').headers['Content-Security-Policy']
 

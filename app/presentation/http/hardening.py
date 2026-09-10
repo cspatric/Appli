@@ -65,6 +65,15 @@ UNSAFE_METHODS = frozenset({'POST', 'PUT', 'PATCH', 'DELETE'})
 #: read without opening a second tab. Framing is still refused to everybody else,
 #: which is the half of clickjacking protection that matters -- what it stops is a
 #: hostile site framing this one, not this one framing its own file.
+#:
+#: ``worker-src 'self' blob:`` is for the PDF viewer. ``pdf.js`` runs its parser
+#: in a worker, and depending on the browser it starts that worker either from
+#: our own asset or from a blob it builds out of it. Without ``blob:`` the
+#: second path is refused, and what a person sees is a résumé that will not
+#: draw -- on their phone, silently, with the reason only in a console they do
+#: not have open. A blob worker can only be built by a script that is already
+#: running, and which scripts may run is what ``script-src 'self'`` decides, so
+#: this widens the policy by nothing that matters.
 APP_CSP = (
     "default-src 'self'; "
     "img-src 'self' data:; "
@@ -73,6 +82,7 @@ APP_CSP = (
     "connect-src 'self'; "
     "font-src 'self'; "
     "frame-src 'self'; "
+    "worker-src 'self' blob:; "
     "object-src 'none'; "
     "base-uri 'none'; "
     "form-action 'self'; "

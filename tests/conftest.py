@@ -47,8 +47,8 @@ from app import create_app
 from app.config import Settings
 from app.domain.models import ResumeContent
 from app.infrastructure.latex.locator import CompilerLocator
-from app.infrastructure.rate_limit import IN_MEMORY
 from app.infrastructure.persistence.postgres import Database
+from app.infrastructure.rate_limit import IN_MEMORY
 
 from .oidc_provider import CLIENT_ID, CLIENT_SECRET, FakeIdentityProviderServer
 

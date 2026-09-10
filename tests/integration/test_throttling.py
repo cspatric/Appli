@@ -46,12 +46,12 @@ class TestTheTable:
         configured = create_app(replace(settings, appmax_external_key='key'))
         names = {rule.endpoint for rule in configured.url_map.iter_rules()}
 
-        assert CONDITIONAL <= names
+        assert names >= CONDITIONAL
 
     def test_and_so_does_every_exemption(self, endpoints):
         # Worse in the other direction: an exemption for a name nobody
         # registered is a route being counted that was meant not to be.
-        assert EXEMPT <= endpoints
+        assert endpoints >= EXEMPT
 
     def test_nothing_is_both_exempt_and_metered(self):
         assert not EXEMPT & set(POLICIES)

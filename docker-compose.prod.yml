@@ -127,28 +127,47 @@ services:
   #
   #     ssh -N -L 3000:localhost:3000 ubuntu@appli.lat
 
+  # A ceiling on each of them, and the reason is which process dies first.
+  #
+  # This host has 1.9 GB and the application already lives in it. Without a
+  # limit, six more containers and the kernel's OOM killer picks the victim by
+  # score -- which is usually the biggest resident process, and on this box that
+  # is Postgres. Losing the database to look at a dashboard is the wrong trade
+  # made silently.
+  #
+  # With a limit, Docker kills the container that exceeded its own ceiling. A
+  # dead Grafana is a dashboard that needs restarting; a dead Postgres is an
+  # outage. The numbers are what each one wants at rest with a fortnight of a
+  # single small instance in it, plus room to answer a query.
+
   prometheus:
     profiles: [observability]
     ports: !override ['127.0.0.1:9090:9090']
+    mem_limit: 256m
 
   tempo:
     profiles: [observability]
     ports: !override ['127.0.0.1:3200:3200', '127.0.0.1:4318:4318']
+    mem_limit: 192m
 
   loki:
     profiles: [observability]
     ports: !override ['127.0.0.1:3100:3100']
+    mem_limit: 192m
 
   promtail:
     profiles: [observability]
+    mem_limit: 128m
 
   grafana:
     profiles: [observability]
     ports: !override ['127.0.0.1:3000:3000']
+    mem_limit: 256m
 
   flower:
     profiles: [observability]
     ports: !override ['127.0.0.1:5555:5555']
+    mem_limit: 192m
 
 networks:
   # Created out of band rather than by this file, because the other end of it

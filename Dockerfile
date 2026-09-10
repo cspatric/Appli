@@ -105,7 +105,10 @@ ENV PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 # process (`POOL_MAXIMUM`), and threads that outnumber it would queue on the
 # pool instead of on the socket, which is the same wait moved somewhere harder
 # to see.
-CMD ["sh", "-c", "rm -rf $PROMETHEUS_MULTIPROC_DIR && mkdir -p $PROMETHEUS_MULTIPROC_DIR && exec gunicorn entrypoints.wsgi:app --bind 0.0.0.0:5000 --workers 2 --worker-class gthread --threads 8 --timeout 120"]
+CMD ["gunicorn", "entrypoints.wsgi:app", \
+     "--bind", "0.0.0.0:5000", \
+     "--workers", "2", "--worker-class", "gthread", "--threads", "8", \
+     "--timeout", "120"]
 
 # --- Tests -------------------------------------------------------------------
 #
@@ -135,10 +138,19 @@ CMD ["pytest", "tests/unit", "tests/integration", "-q"]
 
 # --- Application -------------------------------------------------------------
 #
-# Last on purpose, and it adds nothing. A build with no `--target` gets the
+# Last on purpose, and it adds almost nothing. A build with no `--target` gets the
 # final stage, so putting the tests above this one is what makes plain
 # `docker build .` -- and every compose service that names no target -- produce
 # the production image. With the order the other way round the API container
 # starts, inherits pytest's CMD, and reports itself unhealthy while trying to
 # run a test suite that is not in the image.
 FROM base AS app
+
+# The directory the base image's `PROMETHEUS_MULTIPROC_DIR` names has to exist
+# before the first metric is constructed, and it was created by the `CMD` --
+# which is exactly the line a service overriding `command` never runs. Both
+# Celery workers do, and both crash-looped on `FileNotFoundError` at import,
+# before reaching a task. An entrypoint runs whatever the command is, which is
+# what makes it the right place for a decision that is not the API's alone.
+COPY --chmod=755 deploy/app-entrypoint.sh /usr/local/bin/app-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/app-entrypoint.sh"]

@@ -109,8 +109,18 @@ class TestSchema:
     def test_the_page_limits_are_in_the_schema_not_only_in_the_prompt(self):
         schema = resume_schema()
 
-        assert schema['properties']['experience']['maxItems'] == 4
-        assert schema['properties']['projects']['maxItems'] == 2
+        assert schema['properties']['experience']['maxItems'] == 6
+        assert schema['properties']['projects']['maxItems'] == 4
+
+    def test_and_they_are_ceilings_on_the_page_rather_than_a_shortlist(self):
+        # They were 4 and 2, which is under what a four year career holds, so
+        # the schema itself was deleting jobs and projects before the prompt got
+        # a say. A ceiling has to sit above what a real profile carries or it is
+        # not a ceiling, it is a filter.
+        schema = resume_schema()['properties']
+
+        assert schema['skills']['maxItems'] == 8
+        assert schema['certificates']['maxItems'] == 8
 
     def test_spoken_languages_are_not_the_models_to_choose(self):
         assert 'languages' not in resume_schema()['properties']
@@ -131,7 +141,7 @@ class TestSchema:
     def test_the_gemini_dialect_stringifies_maxitems(self):
         translated = to_gemini_dialect(resume_schema())
 
-        assert translated['properties']['experience']['maxItems'] == '4'
+        assert translated['properties']['experience']['maxItems'] == '6'
 
     def test_the_gemini_dialect_drops_what_it_does_not_know(self):
         assert 'additionalProperties' not in to_gemini_dialect({'additionalProperties': False, 'a': 1})

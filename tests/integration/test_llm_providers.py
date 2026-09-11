@@ -221,7 +221,7 @@ class TestGemini:
         gemini.structure('prompt', resume_schema())
 
         experience = llm.recording.body['generationConfig']['responseSchema']['properties']['experience']
-        assert experience['maxItems'] == '4'
+        assert experience['maxItems'] == '6'
 
     def test_the_key_goes_in_a_header_and_never_in_the_url(self, gemini, llm):
         # httpx puts the whole URL in the error it raises, and that message

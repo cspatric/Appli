@@ -62,12 +62,36 @@ def _record(fields: dict[str, str], required: list[str]) -> dict[str, Any]:
     }
 
 
-def resume_schema() -> dict[str, Any]:
-    """The resume schema.
+#: Why a resume is asked for in two calls rather than one.
+#:
+#: A resume and a reading of how it fits are different jobs that happen to share
+#: a profile and a posting. They used to be one call against one schema, and the
+#: page paid for it. Look at what the two halves ask for: `gaps` wants twelve
+#: entries with a sentence each, `tips` six answers of three sentences,
+#: `coverage` and `match_parts` ten more numbers with notes beside them, and all
+#: of those are required. The page's own fields were optional, with ceilings
+#: phrased as "at most". Asked for all of it at once, a model finishes what it
+#: must and economises on what it may.
+#:
+#: What that looked like in production: a four year career with four jobs, five
+#: projects and six skill families came back as two jobs, three bullets and four
+#: technologies, while the advisory half was complete. Nothing was wrong with the
+#: model and nothing was wrong with the material. The page was simply the cheap
+#: half of a prompt that asked for too much.
+#:
+#: So each half is asked for on its own, with its own schema and its own
+#: attention. `resume_schema` remains the union of the two, which is what the
+#: single-call path and the tests that predate the split hold on to.
+
+
+def _page_properties() -> dict[str, Any]:
+    """The resume itself: what is printed, and the notes on why it reads so.
 
     The size limits live here and not only in the prompt, because here they are
-    enforced: ``maxItems`` of 4 on experience is what keeps the resume inside
-    two pages even when the model gets carried away.
+    enforced. They are ceilings on what two pages can hold. They are not targets,
+    and they are not permission to prune: whether a record appears at all is
+    settled by the retention rule in the prompt, and relevance decides only how
+    much room it gets once it is there.
 
     Spoken languages are absent on purpose. They are not a choice, they are
     fixed profile data; routing them through the model only created a chance for
@@ -75,429 +99,526 @@ def resume_schema() -> dict[str, Any]:
     check to police afterwards.
     """
     return {
-        'type': 'object',
-        'properties': {
-            'title': {
-                'type': 'string',
-                'description': 'The line under the name, tuned to the posting.',
-            },
-            'summary': {
-                'type': 'string',
-                'description': 'Three or four lines, implied first person, without "I".',
-            },
-            'skills': {
-                'type': 'array',
-                'description': 'Skill families, ordered the way the posting asks for them.',
-                'maxItems': 6,
-                'items': _record(
-                    {
-                        'label': 'Family name, exactly as it appears in the material.',
-                        'technologies': 'The family\'s skills, comma separated.',
-                    },
-                    ['label', 'technologies'],
-                ),
-            },
-            'experience': {
-                'type': 'array',
-                'description': 'At most 4, most relevant first.',
-                'maxItems': 4,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'role': {'type': 'string', 'description': 'Company | Role (arrangement).'},
-                        'period': {'type': 'string', 'description': 'Copied from the material, unchanged.'},
-                        'bullets': _string_list(
-                            'Each bullet opens with an action verb and closes on the outcome.', 4
-                        ),
-                    },
-                    'required': ['role', 'period', 'bullets'],
+        'title': {
+            'type': 'string',
+            'description': 'The line under the name, tuned to the posting.',
+        },
+        'summary': {
+            'type': 'string',
+            'description': (
+                'Three or four lines, implied first person, without "I". It has to '
+                'carry how long this person has been working and at what level, '
+                'because that is the one fact a reader looks for first and the one '
+                'nothing else on the page states outright.'
+            ),
+        },
+        'skills': {
+            'type': 'array',
+            'description': (
+                'EVERY skill family in the material, ordered with the ones this '
+                'posting asks for first. Not a selection: a family the posting is '
+                'silent about is still something this person can do, and a backend '
+                'engineer whose resume lists four technologies reads as a beginner. '
+                'The posting decides the order of the families and of the '
+                'technologies inside each one. It does not decide which exist.'
+            ),
+            'maxItems': 8,
+            'items': _record(
+                {
+                    'label': 'Family name, exactly as it appears in the material.',
+                    'technologies': (
+                        "The family's skills, comma separated. Every one the material "
+                        'lists for it, most relevant to this posting first.'
+                    ),
                 },
-            },
-            'projects': {
-                'type': 'array',
-                'description': 'At most 2.',
-                'maxItems': 2,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'name': {'type': 'string', 'description': 'Name | short subtitle.'},
-                        'period': {'type': 'string'},
-                        'link': {'type': 'string', 'description': 'The URL from the material, or empty.'},
-                        'bullets': _string_list(
-                            'What the project solves, in numbers where there are any.', 4
-                        ),
-                    },
-                    'required': ['name', 'period', 'bullets'],
+                ['label', 'technologies'],
+            ),
+        },
+        'experience': {
+            'type': 'array',
+            'description': (
+                'Every job in the material, most relevant to this posting first. A '
+                'job left off a resume is a hole a reader has to ask about. '
+                'Relevance decides the order and how many bullets each one gets, '
+                'never whether it appears. 6 is the ceiling of what two pages hold, '
+                'not a shortlist to fill.'
+            ),
+            'maxItems': 6,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'role': {'type': 'string', 'description': 'Company | Role (arrangement).'},
+                    'period': {'type': 'string', 'description': 'Copied from the material, unchanged.'},
+                    'bullets': _string_list(
+                        'Each bullet opens with an action verb and closes on the outcome. '
+                        'Three or four for the jobs that answer this posting, one or two '
+                        'for the rest, and never none: a role with no bullet under it is '
+                        'a line of dates.',
+                        4,
+                    ),
                 },
-            },
-            'education': {
-                'type': 'array',
-                'maxItems': 4,
-                'items': _record(
-                    {'course': '', 'institution': '', 'period': ''},
-                    ['course', 'institution', 'period'],
-                ),
-            },
-            'certificates': {
-                'type': 'array',
-                'maxItems': 6,
-                'items': _record(
-                    {'name': '', 'institution': '', 'period': ''},
-                    ['name', 'institution', 'period'],
-                ),
-            },
-            'rationale': {
-                'type': 'string',
-                'description': 'Two or three sentences: what you prioritised, what you left out, and why.',
-            },
-            'match_score': {
-                'type': 'integer',
-                'description': (
-                    'How well the profile you were given fits this posting, 0 to 10. Judge '
-                    'against that profile and not against an ideal candidate: 10 is "this '
-                    'profile is what the posting asks for", 5 is "half of it", 0 is "a '
-                    'different field". The application recomputes this from `match_parts` '
-                    'and only falls back to your number when those are missing, so spend '
-                    'the judgement there.'
-                ),
-            },
-            'match_parts': {
-                'type': 'array',
-                'description': (
-                    'The same judgement, split four ways. Exactly these four `part` values, '
-                    'each once: `skills`, `experience`, `profile`, `edge`.\n'
-                    '\n'
-                    '  skills      the tools, languages and practices the posting names.\n'
-                    '  experience  the work history: scope, responsibility, years.\n'
-                    '  profile     how the person fits the shape of the role and the team '
-                    'the posting describes.\n'
-                    '  edge        the nice-to-haves. What the posting calls preferred, '
-                    'desirable, a plus, a bonus.\n'
-                    '\n'
-                    'Weigh each one on its own, against the profile you were given. A low '
-                    '`edge` is not a bad candidate: it is a candidate without the optional '
-                    'extras, which is most candidates. The application weighs these into '
-                    'the headline itself, and it weighs `edge` least on purpose.'
-                ),
-                'minItems': 4,
-                'maxItems': 4,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'part': {
-                            'type': 'string',
-                            'enum': ['skills', 'experience', 'profile', 'edge'],
-                        },
-                        'score': {
-                            'type': 'integer',
-                            'description': (
-                                '0 to 10 for that part alone. Judge it against the profile '
-                                'you were given, not against an ideal candidate.'
-                            ),
-                            'minimum': 0,
-                            'maximum': 10,
-                        },
-                        'note': {
-                            'type': 'string',
-                            'description': (
-                                'At most twelve words on why that number, written to the '
-                                'person reading it and in the language of the resume. It '
-                                'is printed under a small ring, so '
-                                '"Cobre o back-end, falta observabilidade" fits and a '
-                                'sentence does not.'
-                            ),
-                            'maxLength': 70,
-                        },
-                    },
-                    'required': ['part', 'score', 'note'],
-                },
-            },
-            'match_summary': {
-                'type': 'string',
-                'description': (
-                    'One sentence saying why that score, in the language of the resume.'
-                ),
-            },
-            'strengths': {
-                'type': 'array',
-                'description': (
-                    'Up to four things in the profile this posting asks for. ONE THING '
-                    'EACH, at most twelve words: a technology, a responsibility, a number '
-                    'of years. Never a dump of every skill in the profile. No numbering '
-                    'and no bullet characters, the page draws the list, so "(1) Python" '
-                    'arrives on screen as "(1) Python".'
-                ),
-                'maxItems': 4,
-                'items': {'type': 'string', 'maxLength': 90},
-            },
-            'gaps': {
-                'type': 'array',
-                'description': (
-                    'Every named thing the posting asks for that the profile does not '
-                    'show, up to twelve. Named, not softened: this is the list somebody '
-                    'acts on, and it feeds a learning roadmap. Go through the posting and '
-                    'list each one separately, every tool, platform, certification, '
-                    'integration and domain it names. A posting mentioning Gong, Guru, '
-                    'DocuSign, Salesforce Flow and two certifications has six gaps, not '
-                    'two certifications and "some CRM tooling". Do not stop early when '
-                    'there are more: a short list reads as "you are nearly there", which '
-                    'is a lie when the posting names a dozen.\n'
-                    '\n'
-                    'ANYWHERE IN THE PROFILE COUNTS. A technology named in a project\'s '
-                    'technology list is in the profile. It does not have to appear under '
-                    'skills, and it does not have to have a paragraph about it. If the '
-                    'word is there, it is not a gap, say it is thin under `weight` if you '
-                    'must, but do not put it on this list. Somebody reading "you are '
-                    'missing Terraform" about a CV that names Terraform stops trusting '
-                    'every other line on the page.\n'
-                    '\n'
-                    'Lead with what can be learned. This list is read by somebody deciding '
-                    'what to do this month, and half of it being things that take a degree '
-                    'or five more years makes the other half unreadable. Put the `skill` '
-                    'items first and let them be the bulk of it.'
-                ),
-                'maxItems': 12,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'skill': {
-                            'type': 'string',
-                            'description': (
-                                'ONE missing skill, named as the posting names it, at most '
-                                'six words. One per item: "HubSpot" and "Salesforce" are '
-                                'two gaps, not one called "HubSpot and Salesforce '
-                                'integrations". Copied verbatim, "Salesforce Platform '
-                                'Developer I" is a certification, not a phrase to reword.'
-                            ),
-                            'maxLength': 60,
-                        },
-                        'why': {
-                            'type': 'string',
-                            'description': (
-                                'One sentence on why this one is worth learning, written '
-                                'TO the person reading it, in the second person. Name '
-                                'something concrete from THEIR OWN profile that it builds '
-                                'on, and what it would open up: "voce ja usa Salesforce '
-                                'todo dia, e o Gong senta em cima dele", not "o perfil usa '
-                                'Salesforce". Say "seu", "voce", "your", "you". Never "the '
-                                'profile", "the candidate", "o perfil" or "o candidato": '
-                                'they are the one holding the page, and writing about them '
-                                'in the third person reads as a report filed on somebody '
-                                'else.\n'
-                                '\n'
-                                'It has to be specific enough that it could not be said '
-                                'about anybody else. "Is required for the role and is not in '
-                                'your profile" is FORBIDDEN: that is the definition of a '
-                                'gap, not a reason, and this list already says it about '
-                                'every item on it. A definition of the technology is equally '
-                                'useless.'
-                            ),
-                        },
-                        'kind': {
-                            'type': 'string',
-                            'description': (
-                                'What kind of thing this is, which decides how the page '
-                                'draws it and whether it can go on a learning roadmap.\n'
-                                '\n'
-                                '  skill       something that can be learned and shown: a '
-                                'tool, a language, a framework, a practice. Terraform, '
-                                'Kubernetes, GraphQL, writing tests.\n'
-                                '  credential  a certification or a degree. Earned on '
-                                "somebody else's schedule.\n"
-                                '  exposure    time or a setting: years of seniority, an '
-                                'industry, "startup experience", "healthcare domain". Not '
-                                'something anybody can go and do this month.\n'
-                                '\n'
-                                'Be honest about which is which, a `skill` mislabelled '
-                                'as `exposure` is a thing somebody could have done and was '
-                                'told not to bother with.'
-                            ),
-                            'enum': ['skill', 'credential', 'exposure'],
-                        },
-                    },
-                    'required': ['skill', 'kind'],
-                },
-            },
-            'coverage': {
-                'type': 'array',
-                'description': (
-                    'The four to six areas this posting is really about, each scored twice: '
-                    'how hard the POSTING leans on it, and how much the CANDIDATE PROFILE '
-                    'shows of it. Drawn as two outlines over each other beside the finished '
-                    'page, so it only says something where the two disagree, six areas '
-                    'scored 8 and 8 is a shape with nothing in it. Take the areas from the '
-                    'posting itself, not from a fixed list: a Salesforce admin role has '
-                    '"Sales Cloud", "Automation", "Reporting", "Integrations", not "hard '
-                    'skills" and "soft skills".'
-                ),
-                'minItems': 4,
-                'maxItems': 6,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'area': {
-                            'type': 'string',
-                            'description': (
-                                'The area, at most three words, in the language of the '
-                                'resume. It is printed around a small chart, so '
-                                '"Integrations" fits and "Experience with integration '
-                                'tooling" does not.'
-                            ),
-                            'maxLength': 28,
-                        },
-                        'required': {
-                            'type': 'integer',
-                            'description': (
-                                'How hard the posting leans on that area, 0 to 10. 10 is '
-                                '"the job is this"; 3 is "mentioned once as a nice to have".'
-                            ),
-                        },
-                        'covered': {
-                            'type': 'integer',
-                            'description': (
-                                'How much the profile shows of that area, 0 to 10, judged '
-                                'against the material you were given and not against an '
-                                'ideal candidate. 0 is "nothing in the profile touches this".'
-                            ),
-                        },
-                    },
-                    'required': ['area', 'required', 'covered'],
-                },
-            },
-            'odds': {
-                'type': 'integer',
-                'description': (
-                    'The chance the person reading this is called for an interview off THIS '
-                    'resume for THIS posting, 0 to 100. Not the same judgement as '
-                    '`match_score`: that one asks how well the page answers the advert, '
-                    'this one asks what happens when it lands on a pile with everybody '
-                    "else's. Weigh the must-haves that are missing, the seniority "
-                    'distance, and how many people plausibly clear the bar for a posting '
-                    'like this one. Be honest rather than kind: a perfect answer to a '
-                    'posting that names two certifications they do not hold '
-                    'is not 90. Most real applications sit between 15 and 70.'
-                ),
-                'minimum': 0,
-                'maximum': 100,
-            },
-            'tips': {
-                'type': 'array',
-                'description': (
-                    'Between four and six short questions the person reading this would actually '
-                    'ask before sending this application, each answered. They are printed '
-                    'above the page as a two-column FAQ. Written for this person and this '
-                    'posting: what to say in the message that goes with it, which gap to '
-                    'address first and how, what to expect in a first interview for this '
-                    'role, whether to apply at all given what is missing. Nothing generic '
-                    '- "should I tailor my resume?" is a question no reader of this page '
-                    'needs answered.'
-                ),
-                'minItems': 4,
-                'maxItems': 6,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'question': {
-                            'type': 'string',
-                            'description': (
-                                'The question, as they would ask it, at most '
-                                'seventy characters. It is a heading in a narrow column.'
-                            ),
-                            'maxLength': 90,
-                        },
-                        'answer': {
-                            'type': 'string',
-                            'description': (
-                                'Two or three sentences answering it, naming something '
-                                'concrete from their own profile or from the posting, '
-                                'and addressed to them in the second person. Advice that '
-                                'would fit anybody else is not an answer.'
-                            ),
-                        },
-                    },
-                    'required': ['question', 'answer'],
-                },
-            },
-            'annotations': {
-                'type': 'array',
-                'description': (
-                    'Up to five notes on the page you just wrote, each about one section. '
-                    'They are shown beside the finished resume, next to the part they are '
-                    'about, so somebody can see why it reads the way it does before sending '
-                    'it. Explain the choice; do not restate the content.'
-                ),
-                'maxItems': 5,
-                'items': {
-                    'type': 'object',
-                    'properties': {
-                        'section': {
-                            'type': 'string',
-                            'description': (
-                                'Which section the note is about: summary, skills, experience, '
-                                'projects, education or certificates.'
-                            ),
-                        },
-                        'anchor': {
-                            'type': 'string',
-                            'description': (
-                                'A short exact quote from what you wrote in that section, under '
-                                '60 characters, so the page can point at the right line. Copy it '
-                                'character for character or leave it empty.'
-                            ),
-                        },
-                        'keywords': _string_list(
-                            'The words from the posting this choice answers, as the posting '
-                            'writes them.',
-                            5,
-                        ),
-                        'note': {
-                            'type': 'string',
-                            'description': (
-                                'One or two sentences: why this was chosen, and why it answers '
-                                'the posting. Written to the candidate.'
-                            ),
-                        },
-                    },
-                    'required': ['section', 'note'],
-                },
+                'required': ['role', 'period', 'bullets'],
             },
         },
-        # `gaps` and the two match fields are required, and that is a fix rather
-        # than tidiness. They were optional, which for a model is permission:
-        # they are the three most expensive fields in this schema — each one
-        # needs the whole profile weighed against the whole posting — so an
-        # optional one is the first thing dropped under pressure. The page then
-        # drew a match score with an empty column beside it, which is the exact
-        # question somebody opens this screen to answer ("what am I missing")
-        # going unanswered while the flattering half is shown.
-        #
-        # An empty `gaps` is still a legal answer, and the honest one when the
-        # profile covers the posting. What is no longer legal is silence.
-        'required': [
-            'title',
-            'summary',
-            'skills',
-            'experience',
-            'rationale',
-            'gaps',
-            # `strengths` for the same reason as `gaps`, and it is the reason
-            # the bug was invisible: an absent list and an empty one read
-            # identically on the page, so silence was drawn as good news.
-            # Required, an empty list is an answer — "nothing here answers this
-            # posting" — and a missing one is a failure the schema catches.
-            'strengths',
-            'match_score',
-            'match_summary',
-            # The four parts, for the same reason the two above are required:
-            # the headline is computed from them, so an answer without them is
-            # an answer that falls back to a number nobody weighted.
-            'match_parts',
-            # Both are printed above the page rather than under it, so a
-            # missing one is a hole at the top of the screen rather than a
-            # section that quietly does not appear.
-            'odds',
-            'tips',
-        ],
+        'projects': {
+            'type': 'array',
+            'description': (
+                'The projects from the material, strongest and most relevant first, '
+                'up to 4. This is where a career shows range, so a project is left '
+                'out only when the page is full, never because the posting did not '
+                'name what it is built with.'
+            ),
+            'maxItems': 4,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'name': {'type': 'string', 'description': 'Name | short subtitle.'},
+                    'period': {'type': 'string'},
+                    'link': {'type': 'string', 'description': 'The URL from the material, or empty.'},
+                    'bullets': _string_list(
+                        'What the project solves, in numbers where there are any.', 4
+                    ),
+                },
+                'required': ['name', 'period', 'bullets'],
+            },
+        },
+        'education': {
+            'type': 'array',
+            'description': 'Every entry in the material. Facts, not choices.',
+            'maxItems': 5,
+            'items': _record(
+                {'course': '', 'institution': '', 'period': ''},
+                ['course', 'institution', 'period'],
+            ),
+        },
+        'certificates': {
+            'type': 'array',
+            'description': (
+                'Every certificate in the material, the ones this posting asks about '
+                'first. They are cheap lines and each is a thing somebody finished.'
+            ),
+            'maxItems': 8,
+            'items': _record(
+                {'name': '', 'institution': '', 'period': ''},
+                ['name', 'institution', 'period'],
+            ),
+        },
+        'rationale': {
+            'type': 'string',
+            'description': (
+                'Two or three sentences: what you put first, what you compressed, '
+                'and why. Written about ordering and emphasis, because that is what '
+                'you are deciding. If something genuinely did not fit the page, say '
+                'so here.'
+            ),
+        },
+        'annotations': {
+            'type': 'array',
+            'description': (
+                'Up to five notes on the page you just wrote, each about one section. '
+                'They are shown beside the finished resume, next to the part they are '
+                'about, so somebody can see why it reads the way it does before sending '
+                'it. Explain the choice; do not restate the content.'
+            ),
+            'maxItems': 5,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'section': {
+                        'type': 'string',
+                        'description': (
+                            'Which section the note is about: summary, skills, experience, '
+                            'projects, education or certificates.'
+                        ),
+                    },
+                    'anchor': {
+                        'type': 'string',
+                        'description': (
+                            'A short exact quote from what you wrote in that section, under '
+                            '60 characters, so the page can point at the right line. Copy it '
+                            'character for character or leave it empty.'
+                        ),
+                    },
+                    'keywords': _string_list(
+                        'The words from the posting this choice answers, as the posting '
+                        'writes them.',
+                        5,
+                    ),
+                    'note': {
+                        'type': 'string',
+                        'description': (
+                            'One or two sentences: why this was chosen, and why it answers '
+                            'the posting. Written to the candidate.'
+                        ),
+                    },
+                },
+                'required': ['section', 'note'],
+            },
+        },
+    }
+
+
+def _read_properties() -> dict[str, Any]:
+    """The judgement around the page: how it fits, what is missing, what to do.
+
+    None of this is printed on the resume. It is read on the screen the resume
+    arrives on, and nothing in it may change a word of the page -- which is the
+    other half of why it is a separate call. Two jobs sharing an output budget
+    is one job starving the other; two jobs sharing a prompt is also one of them
+    quietly editing the other.
+    """
+    return {
+        'match_score': {
+            'type': 'integer',
+            'description': (
+                'How well the profile you were given fits this posting, 0 to 10. Judge '
+                'against that profile and not against an ideal candidate: 10 is "this '
+                'profile is what the posting asks for", 5 is "half of it", 0 is "a '
+                'different field". The application recomputes this from `match_parts` '
+                'and only falls back to your number when those are missing, so spend '
+                'the judgement there.'
+            ),
+        },
+        'match_parts': {
+            'type': 'array',
+            'description': (
+                'The same judgement, split four ways. Exactly these four `part` values, '
+                'each once: `skills`, `experience`, `profile`, `edge`.\n'
+                '\n'
+                '  skills      the tools, languages and practices the posting names.\n'
+                '  experience  the work history: scope, responsibility, years.\n'
+                '  profile     how the person fits the shape of the role and the team '
+                'the posting describes.\n'
+                '  edge        the nice-to-haves. What the posting calls preferred, '
+                'desirable, a plus, a bonus.\n'
+                '\n'
+                'Weigh each one on its own, against the profile you were given. A low '
+                '`edge` is not a bad candidate: it is a candidate without the optional '
+                'extras, which is most candidates. The application weighs these into '
+                'the headline itself, and it weighs `edge` least on purpose.'
+            ),
+            'minItems': 4,
+            'maxItems': 4,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'part': {
+                        'type': 'string',
+                        'enum': ['skills', 'experience', 'profile', 'edge'],
+                    },
+                    'score': {
+                        'type': 'integer',
+                        'description': (
+                            '0 to 10 for that part alone. Judge it against the profile '
+                            'you were given, not against an ideal candidate.'
+                        ),
+                        'minimum': 0,
+                        'maximum': 10,
+                    },
+                    'note': {
+                        'type': 'string',
+                        'description': (
+                            'At most twelve words on why that number, written to the '
+                            'person reading it and in the language of the resume. It '
+                            'is printed under a small ring, so '
+                            '"Cobre o back-end, falta observabilidade" fits and a '
+                            'sentence does not.'
+                        ),
+                        'maxLength': 70,
+                    },
+                },
+                'required': ['part', 'score', 'note'],
+            },
+        },
+        'match_summary': {
+            'type': 'string',
+            'description': (
+                'One sentence saying why that score, in the language of the resume.'
+            ),
+        },
+        'strengths': {
+            'type': 'array',
+            'description': (
+                'Up to four things in the profile this posting asks for. ONE THING '
+                'EACH, at most twelve words: a technology, a responsibility, a number '
+                'of years. Never a dump of every skill in the profile. No numbering '
+                'and no bullet characters, the page draws the list, so "(1) Python" '
+                'arrives on screen as "(1) Python".'
+            ),
+            'maxItems': 4,
+            'items': {'type': 'string', 'maxLength': 90},
+        },
+        'gaps': {
+            'type': 'array',
+            'description': (
+                'Every named thing the posting asks for that the profile does not '
+                'show, up to twelve. Named, not softened: this is the list somebody '
+                'acts on, and it feeds a learning roadmap. Go through the posting and '
+                'list each one separately, every tool, platform, certification, '
+                'integration and domain it names. A posting mentioning Gong, Guru, '
+                'DocuSign, Salesforce Flow and two certifications has six gaps, not '
+                'two certifications and "some CRM tooling". Do not stop early when '
+                'there are more: a short list reads as "you are nearly there", which '
+                'is a lie when the posting names a dozen.\n'
+                '\n'
+                'ANYWHERE IN THE PROFILE COUNTS. A technology named in a project\'s '
+                'technology list is in the profile. It does not have to appear under '
+                'skills, and it does not have to have a paragraph about it. If the '
+                'word is there, it is not a gap, say it is thin under `weight` if you '
+                'must, but do not put it on this list. Somebody reading "you are '
+                'missing Terraform" about a CV that names Terraform stops trusting '
+                'every other line on the page.\n'
+                '\n'
+                'Lead with what can be learned. This list is read by somebody deciding '
+                'what to do this month, and half of it being things that take a degree '
+                'or five more years makes the other half unreadable. Put the `skill` '
+                'items first and let them be the bulk of it.'
+            ),
+            'maxItems': 12,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'skill': {
+                        'type': 'string',
+                        'description': (
+                            'ONE missing skill, named as the posting names it, at most '
+                            'six words. One per item: "HubSpot" and "Salesforce" are '
+                            'two gaps, not one called "HubSpot and Salesforce '
+                            'integrations". Copied verbatim, "Salesforce Platform '
+                            'Developer I" is a certification, not a phrase to reword.'
+                        ),
+                        'maxLength': 60,
+                    },
+                    'why': {
+                        'type': 'string',
+                        'description': (
+                            'One sentence on why this one is worth learning, written '
+                            'TO the person reading it, in the second person. Name '
+                            'something concrete from THEIR OWN profile that it builds '
+                            'on, and what it would open up: "voce ja usa Salesforce '
+                            'todo dia, e o Gong senta em cima dele", not "o perfil usa '
+                            'Salesforce". Say "seu", "voce", "your", "you". Never "the '
+                            'profile", "the candidate", "o perfil" or "o candidato": '
+                            'they are the one holding the page, and writing about them '
+                            'in the third person reads as a report filed on somebody '
+                            'else.\n'
+                            '\n'
+                            'It has to be specific enough that it could not be said '
+                            'about anybody else. "Is required for the role and is not in '
+                            'your profile" is FORBIDDEN: that is the definition of a '
+                            'gap, not a reason, and this list already says it about '
+                            'every item on it. A definition of the technology is equally '
+                            'useless.'
+                        ),
+                    },
+                    'kind': {
+                        'type': 'string',
+                        'description': (
+                            'What kind of thing this is, which decides how the page '
+                            'draws it and whether it can go on a learning roadmap.\n'
+                            '\n'
+                            '  skill       something that can be learned and shown: a '
+                            'tool, a language, a framework, a practice. Terraform, '
+                            'Kubernetes, GraphQL, writing tests.\n'
+                            '  credential  a certification or a degree. Earned on '
+                            "somebody else's schedule.\n"
+                            '  exposure    time or a setting: years of seniority, an '
+                            'industry, "startup experience", "healthcare domain". Not '
+                            'something anybody can go and do this month.\n'
+                            '\n'
+                            'Be honest about which is which, a `skill` mislabelled '
+                            'as `exposure` is a thing somebody could have done and was '
+                            'told not to bother with.'
+                        ),
+                        'enum': ['skill', 'credential', 'exposure'],
+                    },
+                },
+                'required': ['skill', 'kind'],
+            },
+        },
+        'coverage': {
+            'type': 'array',
+            'description': (
+                'The four to six areas this posting is really about, each scored twice: '
+                'how hard the POSTING leans on it, and how much the CANDIDATE PROFILE '
+                'shows of it. Drawn as two outlines over each other beside the finished '
+                'page, so it only says something where the two disagree, six areas '
+                'scored 8 and 8 is a shape with nothing in it. Take the areas from the '
+                'posting itself, not from a fixed list: a Salesforce admin role has '
+                '"Sales Cloud", "Automation", "Reporting", "Integrations", not "hard '
+                'skills" and "soft skills".'
+            ),
+            'minItems': 4,
+            'maxItems': 6,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'area': {
+                        'type': 'string',
+                        'description': (
+                            'The area, at most three words, in the language of the '
+                            'resume. It is printed around a small chart, so '
+                            '"Integrations" fits and "Experience with integration '
+                            'tooling" does not.'
+                        ),
+                        'maxLength': 28,
+                    },
+                    'required': {
+                        'type': 'integer',
+                        'description': (
+                            'How hard the posting leans on that area, 0 to 10. 10 is '
+                            '"the job is this"; 3 is "mentioned once as a nice to have".'
+                        ),
+                    },
+                    'covered': {
+                        'type': 'integer',
+                        'description': (
+                            'How much the profile shows of that area, 0 to 10, judged '
+                            'against the material you were given and not against an '
+                            'ideal candidate. 0 is "nothing in the profile touches this".'
+                        ),
+                    },
+                },
+                'required': ['area', 'required', 'covered'],
+            },
+        },
+        'odds': {
+            'type': 'integer',
+            'description': (
+                'The chance the person reading this is called for an interview off THIS '
+                'resume for THIS posting, 0 to 100. Not the same judgement as '
+                '`match_score`: that one asks how well the page answers the advert, '
+                'this one asks what happens when it lands on a pile with everybody '
+                "else's. Weigh the must-haves that are missing, the seniority "
+                'distance, and how many people plausibly clear the bar for a posting '
+                'like this one. Be honest rather than kind: a perfect answer to a '
+                'posting that names two certifications they do not hold '
+                'is not 90. Most real applications sit between 15 and 70.'
+            ),
+            'minimum': 0,
+            'maximum': 100,
+        },
+        'tips': {
+            'type': 'array',
+            'description': (
+                'Between four and six short questions the person reading this would actually '
+                'ask before sending this application, each answered. They are printed '
+                'above the page as a two-column FAQ. Written for this person and this '
+                'posting: what to say in the message that goes with it, which gap to '
+                'address first and how, what to expect in a first interview for this '
+                'role, whether to apply at all given what is missing. Nothing generic '
+                '- "should I tailor my resume?" is a question no reader of this page '
+                'needs answered.'
+            ),
+            'minItems': 4,
+            'maxItems': 6,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'question': {
+                        'type': 'string',
+                        'description': (
+                            'The question, as they would ask it, at most '
+                            'seventy characters. It is a heading in a narrow column.'
+                        ),
+                        'maxLength': 90,
+                    },
+                    'answer': {
+                        'type': 'string',
+                        'description': (
+                            'Two or three sentences answering it, naming something '
+                            'concrete from their own profile or from the posting, '
+                            'and addressed to them in the second person. Advice that '
+                            'would fit anybody else is not an answer.'
+                        ),
+                    },
+                },
+                'required': ['question', 'answer'],
+            },
+        },
+    }
+
+
+#: Without these there is no resume, only an object.
+#:
+#: `projects` is on the list for the same reason `gaps` is on the one below: it
+#: was optional, and optional is what a model reads as permission. A profile
+#: with no projects answers with an empty array, which is honest. What is no
+#: longer available is leaving the key out because the posting did not ask.
+PAGE_REQUIRED = ['title', 'summary', 'skills', 'experience', 'projects', 'rationale']
+
+#: `gaps` and the match fields are required, and that is a fix rather than
+#: tidiness. They were optional, which for a model is permission: they are the
+#: most expensive fields in this half -- each one needs the whole profile weighed
+#: against the whole posting -- so an optional one is the first thing dropped
+#: under pressure. The page then drew a match score with an empty column beside
+#: it, which is the exact question somebody opens this screen to answer ("what
+#: am I missing") going unanswered while the flattering half was shown.
+#:
+#: An empty `gaps` is still a legal answer, and the honest one when the profile
+#: covers the posting. What is not legal is silence.
+READ_REQUIRED = [
+    'match_score',
+    'match_summary',
+    # The four parts, for the same reason the two above are required: the
+    # headline is computed from them, so an answer without them is an answer
+    # that falls back to a number nobody weighted.
+    'match_parts',
+    # `strengths` for the same reason as `gaps`, and it is the reason the bug
+    # was invisible: an absent list and an empty one read identically on the
+    # page, so silence was drawn as good news.
+    'strengths',
+    'gaps',
+    # Both are printed above the page rather than under it, so a missing one is
+    # a hole at the top of the screen rather than a section that quietly does
+    # not appear.
+    'odds',
+    'tips',
+]
+
+
+def resume_page_schema() -> dict[str, Any]:
+    """The resume, on its own."""
+    return {
+        'type': 'object',
+        'title': TOOL_NAME,
+        'description': TOOL_DESCRIPTION,
+        'properties': _page_properties(),
+        'required': list(PAGE_REQUIRED),
+    }
+
+
+def resume_read_schema() -> dict[str, Any]:
+    """The reading of the fit, on its own.
+
+    Named apart from the resume so a log, a trace and a bill can tell the two
+    calls of one generation from each other. Rolled into one name they would be
+    indistinguishable, which is the thing that hid this whole problem.
+    """
+    return {
+        'type': 'object',
+        'title': 'read_the_fit',
+        'description': (
+            'Hands over the judgement that is read around the resume: how well this '
+            'profile answers the posting, what is missing, and what to do about it. '
+            'Call this tool once. Nothing here is printed on the resume.'
+        ),
+        'properties': _read_properties(),
+        'required': list(READ_REQUIRED),
+    }
+
+
+def resume_schema() -> dict[str, Any]:
+    """Both halves at once.
+
+    What the generation asked for before the split, kept whole: a caller that
+    wants one call can still make one, and the fields mean the same thing in
+    either arrangement.
+    """
+    return {
+        'type': 'object',
+        'properties': {**_page_properties(), **_read_properties()},
+        'required': [*PAGE_REQUIRED, *READ_REQUIRED],
     }
 
 

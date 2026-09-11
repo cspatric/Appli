@@ -19,7 +19,9 @@ The criteria are loose where rewriting is expected and strict where it is not:
 - PERIODS are compared by the years they cite rather than by their text:
   "Mar 2025 - Present" and "mar 2025 - atual" are the same period in two
   languages, and demanding the exact string would flag translation as invention;
-- DESCRIPTIONS are not checked, because rewriting descriptions is the job.
+- DESCRIPTIONS are not checked, because rewriting descriptions is the job, with
+  one exception: a description may not claim something this same answer lists as
+  a gap. See ``_check_gaps_are_not_claimed``.
 
 The class depends on the ``ProfileReader`` port, not on the YAML file: the check
 is domain policy, and the profile happening to live in YAML is a detail.
@@ -36,6 +38,14 @@ from .models import FidelityFinding, ResumeContent
 from .ports import ProfileReader
 
 YEAR = re.compile(r'\b(?:19|20)\d{2}\b')
+
+#: How short a gap's name may be before it stops being checked against prose.
+#:
+#: "Go" is a language and it is also a word, and a word boundary cannot tell the
+#: two apart. Three characters keeps Git, AWS and Vue while dropping the handful
+#: of two letter names, and the cost of dropping them is one missed finding
+#: rather than a retry spent on a sentence that was fine.
+MINIMUM_GAP_NAME = 3
 
 
 def normalise(text: Any) -> str:
@@ -172,6 +182,7 @@ class ProfileFidelityChecker:
             *self._check_qualifications(content, index),
             *self._check_projects(content, index),
             *self._check_skills(content, index),
+            *self._check_gaps_are_not_claimed(content),
         ]
 
     @staticmethod
@@ -272,6 +283,61 @@ class ProfileFidelityChecker:
                 ))
 
         return findings
+
+    @staticmethod
+    def _check_gaps_are_not_claimed(content: ResumeContent) -> list[FidelityFinding]:
+        """The page may not claim what the same answer calls missing.
+
+        This one needs no profile, because it is a contradiction inside a single
+        answer: the advice column says "you do not have Kubernetes, here is why
+        it is worth learning" while the summary two inches away says "with
+        experience in Kubernetes". Both were true of a real generation on
+        production, on the same screen, at the same time.
+
+        It catches what the checks above cannot. They compare names against the
+        profile, and prose is deliberately exempt because rewriting prose is the
+        job. But prose is exactly where a borrowed keyword lands: it reads
+        naturally in a summary, nothing around it looks like a claim, and it is
+        the first thing an interview opens with. `gaps` gives a candidate list
+        that no heuristic could -- named technologies, chosen by a model that
+        has just read both the posting and the profile -- so the match can be
+        exact rather than clever.
+
+        Short names are skipped. A two letter gap like "Go" cannot be told from
+        an ordinary word by a word boundary, and a false positive here costs a
+        retry somebody paid for.
+        """
+        missing = [
+            normalise(gap.get('skill'))
+            for gap in content.gaps
+            if len(normalise(gap.get('skill'))) >= MINIMUM_GAP_NAME
+        ]
+
+        if not missing:
+            return []
+
+        claimed = {
+            'summary': content.summary,
+            **{
+                f'experience[{position}].bullets': ' '.join(entry.get('bullets') or [])
+                for position, entry in enumerate(content.experience)
+            },
+            **{
+                f'projects[{position}].bullets': ' '.join(entry.get('bullets') or [])
+                for position, entry in enumerate(content.projects)
+            },
+        }
+
+        return [
+            FidelityFinding(
+                field=field,
+                value=name,
+                reason='the same answer lists this as something the profile is missing.',
+            )
+            for field, prose in claimed.items()
+            for name in missing
+            if re.search(rf'\b{re.escape(name)}\b', normalise(prose))
+        ]
 
     @staticmethod
     def _check_skills(content: ResumeContent, index: _ProfileIndex) -> list[FidelityFinding]:

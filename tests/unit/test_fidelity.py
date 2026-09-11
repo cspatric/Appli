@@ -136,3 +136,70 @@ class TestInventedContent:
         ))
 
         assert [f.field for f in findings] == ['skills[0].label']
+
+
+class TestThePageMayNotClaimWhatTheAnswerCallsMissing:
+    """The contradiction that was live on production.
+
+    One generation reported "you are missing Kubernetes, here is why it is worth
+    learning" and printed "with experience in Kubernetes" in the summary two
+    inches away, on the same screen. The checks above could not see it: they
+    compare names against the profile, and prose is deliberately exempt because
+    rewriting prose is the job. `gaps` is what makes it checkable -- a list of
+    named technologies, from a model that has just read both documents, so the
+    match can be exact rather than clever.
+    """
+
+    def claiming(self, **overrides) -> ResumeContent:
+        base = {
+            'summary': 'Backend engineer with experience in Kubernetes and Python.',
+            'gaps': [{'skill': 'Kubernetes', 'kind': 'skill'}],
+        }
+        base.update(overrides)
+
+        return ResumeContent(**base)
+
+    @staticmethod
+    def contradictions(found):
+        return [one for one in found if one.reason.startswith('the same answer')]
+
+    def test_a_summary_claiming_a_gap_is_a_finding(self, checker):
+        found = self.contradictions(checker.check(self.claiming()))
+
+        assert [(one.field, one.value) for one in found] == [('summary', 'kubernetes')]
+
+    def test_and_so_is_a_bullet(self, checker):
+        found = checker.check(self.claiming(
+            summary='Backend engineer.',
+            experience=[{'role': 'Acme | Engineer', 'period': '2024',
+                         'bullets': ['Deployed the platform onto Kubernetes']}],
+        ))
+
+        assert [one.field for one in self.contradictions(found)] == ['experience[0].bullets']
+
+    def test_a_page_that_does_not_claim_it_is_clean(self, checker):
+        found = checker.check(self.claiming(summary='Backend engineer with Docker and Python.'))
+
+        assert self.contradictions(found) == []
+
+    def test_the_word_has_to_stand_alone(self, checker):
+        # Substring matching would flag "Terraformer" for a gap called
+        # "Terraform", and every false positive costs a retry somebody paid for.
+        found = checker.check(self.claiming(
+            summary='Shipped a Terraformer tool.',
+            gaps=[{'skill': 'Terraform', 'kind': 'skill'}],
+        ))
+
+        assert self.contradictions(found) == []
+
+    def test_two_letter_names_are_left_alone(self, checker):
+        """"Go" is a language and it is also a word, and a boundary cannot tell
+        them apart. One missed finding beats a retry spent on a good sentence."""
+        found = checker.check(self.claiming(
+            summary='Go to production weekly.', gaps=[{'skill': 'Go', 'kind': 'skill'}],
+        ))
+
+        assert self.contradictions(found) == []
+
+    def test_no_gaps_means_nothing_to_contradict(self, checker):
+        assert self.contradictions(checker.check(self.claiming(gaps=[]))) == []

@@ -6,6 +6,11 @@
 header:
   name: Test Person
   title: Software Engineer
+  # What the person says about themselves. It carries a span of years on
+  # purpose: the entries below start later than that, which is the case the
+  # summary rule exists for -- the oldest entry in a profile is the oldest one
+  # somebody chose to type, not the year they started.
+  objective: Backend engineer with over six years building distributed systems.
   website: www.example.dev
   linkedin: linkedin.com/in/test
   github: github.com/test

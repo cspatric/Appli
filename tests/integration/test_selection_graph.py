@@ -13,6 +13,8 @@ twice from one that ran once.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.application.retrieval import Retrieval
@@ -30,20 +32,48 @@ def payload(summary='A summary.', **overrides):
     return base
 
 
-class ScriptedChain:
-    """Answers from a list, one call at a time, and remembers every prompt."""
+#: What the second call answers with. Nothing in it belongs on a page, which is
+#: the point of it being a second call.
+READING = {'match_score': 7, 'match_summary': 'Close.', 'odds': 40, 'gaps': [], 'tips': []}
 
-    def __init__(self, *answers):
+
+class ScriptedChain:
+    """Answers from a list, one call at a time, and remembers every prompt.
+
+    It answers the two calls of a generation differently, because they ask two
+    different questions. The scripted answers are pages; the reading of the fit
+    gets ``READING``. A stub that handed the page's payload back for the reading
+    would let a test pass while the graph merged a resume over a judgement, and
+    it would make every call count in this file mean nothing.
+    """
+
+    def __init__(self, *answers, reading=None):
         self.answers = list(answers)
+        self.reading = READING if reading is None else reading
         self.prompts: list[str] = []
         # Kept as well as the prompts: the shape the model is held to travels in
         # the schema, and a test that only reads the prose cannot see it.
         self.schemas: list[dict] = []
+        #: The page prompts alone, which is what the retry cycle counts.
+        self.pages: list[str] = []
+        self.readings: list[str] = []
+        #: And their schemas, so no test has to know which call comes first.
+        self.page_schemas: list[dict] = []
+        self.read_schemas: list[dict] = []
 
     def structure(self, prompt, schema, system=None, avoid=''):
         self.prompts.append(prompt)
         self.schemas.append(schema)
-        answer = self.answers[min(len(self.prompts) - 1, len(self.answers) - 1)]
+
+        if schema.get('title') == 'read_the_fit':
+            self.readings.append(prompt)
+            self.read_schemas.append(schema)
+
+            return ChainAnswer(payload=dict(self.reading), provider='stub')
+
+        self.pages.append(prompt)
+        self.page_schemas.append(schema)
+        answer = self.answers[min(len(self.pages) - 1, len(self.answers) - 1)]
 
         return ChainAnswer(payload=answer, provider='stub')
 
@@ -139,23 +169,32 @@ def profile(profile_path):
 
 
 class TestTheHappyPath:
-    def test_one_clean_answer_calls_the_model_once(self, profile):
+    def test_one_clean_answer_is_one_page_call_and_one_reading(self, profile):
         chain = ScriptedChain(payload())
         selector = GraphContentSelector(profile, chain, ScriptedChecker([]))
 
         content = selector.select('Senior Python Engineer', 'en')
 
-        assert chain.calls == 1
+        assert (len(chain.pages), len(chain.readings)) == (1, 1)
         assert content.summary == 'A summary.'
         assert content.provider == 'stub'
         assert content.findings == []
+
+    def test_and_both_halves_arrive_on_the_content(self, profile):
+        """The merge is the only place the two calls meet, so it is worth a test."""
+        content = GraphContentSelector(
+            profile, ScriptedChain(payload()), ScriptedChecker([])
+        ).select('posting', 'en')
+
+        assert content.summary == 'A summary.'
+        assert (content.match_score, content.odds) == (7, 40)
 
     def test_the_prompt_still_carries_the_material_and_the_posting(self, profile):
         chain = ScriptedChain(payload())
         GraphContentSelector(profile, chain, ScriptedChecker([])).select('FIND THIS POSTING', 'en')
 
-        assert 'FIND THIS POSTING' in chain.prompts[0]
-        assert 'MATERIAL' in chain.prompts[0]
+        assert 'FIND THIS POSTING' in chain.pages[0]
+        assert 'MATERIAL' in chain.pages[0]
 
     def test_the_shape_travels_as_a_schema_rather_than_as_prose(self, profile):
         """A ceiling a model can ignore is a request; one in the schema is not."""
@@ -163,14 +202,14 @@ class TestTheHappyPath:
 
         GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
 
-        assert chain.schemas[0]['properties']['experience']['maxItems'] == 4
+        assert chain.page_schemas[0]['properties']['experience']['maxItems'] == 6
 
     def test_the_requested_language_is_named_in_the_prompt(self, profile):
         chain = ScriptedChain(payload())
 
         GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'pt')
 
-        assert 'Write everything in Portuguese' in chain.prompts[0]
+        assert 'Write everything in Portuguese' in chain.pages[0]
 
     def test_the_note_from_the_person_applying_reaches_the_model(self, profile):
         chain = ScriptedChain(payload())
@@ -179,7 +218,7 @@ class TestTheHappyPath:
             'posting', 'en', 'Lean on RAG.'
         )
 
-        assert 'Lean on RAG.' in chain.prompts[0]
+        assert 'Lean on RAG.' in chain.pages[0]
 
     def test_the_findings_and_the_provider_travel_with_the_content(self, profile):
         """Who wrote it and what it got wrong are part of the answer, not a
@@ -208,7 +247,7 @@ class TestTheRetryCycle:
 
         content = GraphContentSelector(profile, chain, checker).select('posting', 'en')
 
-        assert chain.calls == 2
+        assert len(chain.pages) == 2
         assert content.summary == 'Second, clean.'
 
     def test_the_second_prompt_quotes_what_was_invented(self, profile):
@@ -219,7 +258,7 @@ class TestTheRetryCycle:
 
         GraphContentSelector(profile, chain, checker).select('posting', 'en')
 
-        second = chain.prompts[1]
+        second = chain.pages[1]
         assert 'REJECTED' in second
         assert 'RDS' in second
         assert 'experience[0].organization' in second
@@ -228,7 +267,7 @@ class TestTheRetryCycle:
         chain = ScriptedChain(payload())
         GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
 
-        assert 'REJECTED' not in chain.prompts[0]
+        assert 'REJECTED' not in chain.pages[0]
 
     def test_a_model_that_keeps_inventing_is_not_asked_forever(self, profile):
         # The credit is already spent. A third attempt buys a third bill for an
@@ -238,7 +277,7 @@ class TestTheRetryCycle:
 
         content = GraphContentSelector(profile, chain, checker).select('posting', 'en')
 
-        assert chain.calls == 2
+        assert len(chain.pages) == 2
         assert [one.value for one in content.findings] == ['RDS']
 
     def test_the_findings_that_survive_are_recorded_on_the_resume(self, profile):
@@ -256,7 +295,7 @@ class TestTheRetryCycle:
         )
         selector.select('posting', 'en')
 
-        assert chain.calls == 3
+        assert len(chain.pages) == 3
 
 
 class TestRetrievalInTheGraph:
@@ -323,7 +362,7 @@ class TestRetrievalInTheGraph:
         content = self.build(profile, BrokenEmbedder(), chain).select('posting', 'en')
 
         assert content.summary == 'A summary.'
-        assert chain.calls == 1
+        assert len(chain.pages) == 1
 
     def test_and_the_whole_profile_is_what_it_falls_back_to(self, profile):
         chain = ScriptedChain(payload())
@@ -331,7 +370,7 @@ class TestRetrievalInTheGraph:
 
         # Every experience the profile has is in the prompt, not a subset.
         for entry in profile.material('en').as_dict()['experience']:
-            assert entry['title'] in chain.prompts[0]
+            assert entry['title'] in chain.pages[0]
 
 
 class TestWithoutRetrieval:
@@ -426,7 +465,7 @@ class TestThePostingGate:
         content = self.build(gate, chain, profile=profile).select('Senior Python Engineer', 'en')
 
         assert gate.calls == 1
-        assert chain.calls == 1
+        assert len(chain.pages) == 1
         assert content.summary == 'A summary.'
 
     def test_something_that_is_not_a_posting_is_refused(self, profile):
@@ -482,7 +521,7 @@ class TestThePostingGate:
 
         content = self.build(gate, chain, profile=profile).select('posting', 'en')
 
-        assert chain.calls == 1
+        assert len(chain.pages) == 1
         assert content.summary == 'A summary.'
 
     def test_no_gate_at_all_means_no_gate_rather_than_no_service(self, profile):
@@ -494,7 +533,7 @@ class TestThePostingGate:
             profile, chain, ScriptedChecker([]),
         ).select('posting', 'en')
 
-        assert chain.calls == 1
+        assert len(chain.pages) == 1
         assert content.summary == 'A summary.'
 
     def test_it_reads_the_opening_of_the_posting_and_not_all_of_it(self, profile):
@@ -565,4 +604,278 @@ class TestTheGraphShape:
         assert ('__start__', 'classify') in edges
         assert ('classify', 'retrieve') in edges
         assert ('classify', '__end__') in edges
-        assert ('verify', 'select') in edges
+        assert ('retrieve', 'read') in edges
+        # The reading before the page, so its gaps can be handed to it.
+        assert ('read', 'write') in edges
+        assert ('verify', 'write') in edges
+        assert ('verify', '__end__') in edges
+
+
+class TestTheWholeCareerSurvives:
+    """The bug this class exists for.
+
+    A production generation for a four year backend engineer came back with two
+    of four jobs, two of five projects and four of thirty three technologies.
+    Nothing had failed. The prompt said "whatever does not speak to the posting
+    stays out" and a record whose best bullet answered nothing was to be left off
+    "even with room left", and the model did exactly that. Relevance is a good
+    way to order a career and a terrible way to decide whether one happened.
+
+    So what is pinned here is that everything reaches the model, that the model
+    is told to keep it, and that the ceilings sit above what a real profile
+    carries rather than under it.
+    """
+
+    def prompt(self, profile, chain=None):
+        chain = chain or ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        return chain.pages[0]
+
+    def test_every_job_reaches_the_model(self, profile):
+        sent = self.prompt(profile)
+
+        for entry in profile.material('en').as_dict()['experience']:
+            assert entry['title'] in sent, entry['title']
+
+    def test_every_project_reaches_the_model(self, profile):
+        sent = self.prompt(profile)
+
+        for entry in profile.material('en').as_dict()['projects']:
+            assert entry['title'] in sent, entry['title']
+
+    def test_every_skill_family_reaches_the_model(self, profile):
+        # The section that was hurt worst: six families and thirty three
+        # technologies came back as two families and four technologies, on a
+        # backend engineer's resume.
+        sent = self.prompt(profile)
+
+        for label, technologies in profile.skills().items():
+            assert label in sent
+            assert technologies in sent
+
+    def test_and_the_model_is_told_to_keep_them(self, profile):
+        sent = self.prompt(profile)
+
+        assert 'NOTHING IS DROPPED FOR NOT HAVING BEEN ASKED FOR' in sent
+        assert 'Every job in the material\ngoes on the page.' in sent
+
+    def test_the_page_is_not_asked_to_read_like_one_advert(self, profile):
+        # It was built for one posting and must not look it. A reader who spots
+        # a page assembled out of the advert's own words stops believing the
+        # lines that are true.
+        assert 'MUST NOT LOOK BUILT FOR ONE ADVERT' in self.prompt(profile)
+
+    def test_the_old_instruction_to_prune_is_gone(self, profile):
+        """The sentences the model was obeying. Named so they cannot come back
+        in a rewrite that means to be helpful."""
+        sent = self.prompt(profile)
+
+        assert 'stays out' not in sent
+        assert 'even with room left' not in sent
+
+    def test_the_ceilings_sit_above_a_real_profile(self, profile):
+        """A ceiling under what a career holds is not a ceiling, it is a filter.
+
+        `experience` was 4 and `projects` was 2, so the schema was deleting
+        records before the prompt had a say -- and no prompt can undo a
+        `maxItems`.
+        """
+        from app.domain.resume_schema import resume_page_schema
+
+        material = profile.material('en').as_dict()
+        page = resume_page_schema()['properties']
+
+        assert page['experience']['maxItems'] >= len(material['experience'])
+        assert page['skills']['maxItems'] >= len(profile.skills())
+
+
+class TestWhatThePersonSaysAboutThemselves:
+    """The header reaches the prompts, and the years come from it.
+
+    The material is entries with dates on them, so "how long has this person
+    been working" could only be counted off the earliest one. A profile whose
+    oldest entry was recent produced "two years of experience" for somebody who
+    had been working four, because the oldest entry in a profile is the oldest
+    one somebody chose to type, not the year they started.
+    """
+
+    def prompts(self, profile):
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        return chain.pages[0], chain.readings[0]
+
+    def test_the_page_is_told_what_they_say_about_themselves(self, profile):
+        page, _ = self.prompts(profile)
+
+        assert 'WHAT THIS PERSON SAYS ABOUT THEMSELVES' in page
+        assert profile.header('en')['objective'] in page
+
+    def test_and_so_is_the_reading(self, profile):
+        # It judges seniority, which is the same question.
+        _, reading = self.prompts(profile)
+
+        assert profile.header('en')['objective'] in reading
+
+    def test_a_span_they_state_wins_over_one_counted_off_the_dates(self, profile):
+        page, _ = self.prompts(profile)
+
+        assert 'THAT is the number that goes on the page' in page
+        assert 'Never contradict a span they gave you' in page
+
+    def test_contact_details_are_not_sent_to_a_model(self, profile):
+        """The template prints them straight from the profile. Nothing about
+        choosing content needs somebody's phone number."""
+        page, reading = self.prompts(profile)
+        header = profile.header('en')
+
+        for field in ('email', 'phone'):
+            if header.get(field):
+                assert header[field] not in page
+                assert header[field] not in reading
+
+    def test_an_empty_header_says_so_rather_than_printing_a_hole(self, profile):
+        class Silent:
+            def __getattr__(self, name):
+                return getattr(profile, name)
+
+            def for_owner(self, owner):
+                return self
+
+            def header(self, language):
+                return {}
+
+        chain = ScriptedChain(payload())
+        GraphContentSelector(Silent(), chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert '(nothing stated)' in chain.pages[0]
+
+
+class TestTheTwoHalvesStayApart:
+    """Why the split holds, expressed as things that cannot happen.
+
+    The page and the judgement shared a schema and an output budget, and the
+    page lost: the advisory fields are required and long, the page's were
+    optional and terse. These tests are the guarantee that they can no longer
+    compete.
+    """
+
+    def test_the_page_call_is_never_asked_for_the_judgement(self, profile):
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        asked = chain.page_schemas[0]['properties']
+
+        for field in ('gaps', 'tips', 'coverage', 'match_parts', 'odds'):
+            assert field not in asked
+
+    def test_and_the_reading_is_never_asked_for_the_page(self, profile):
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        asked = chain.read_schemas[0]['properties']
+
+        for field in ('experience', 'projects', 'skills', 'summary'):
+            assert field not in asked
+
+    def test_the_reading_comes_first_and_the_page_second(self, profile):
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert chain.prompts.index(chain.readings[0]) < chain.prompts.index(chain.pages[0])
+
+    def test_the_page_is_handed_the_words_the_reading_found_missing(self, profile):
+        """The blocklist. A page told the four exact terms it would have reached
+        for beats any amount of "do not invent things"."""
+        chain = ScriptedChain(payload(), reading={
+            **READING, 'gaps': [{'skill': 'Kubernetes', 'kind': 'skill'}],
+        })
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert 'WORDS THIS PAGE MAY NOT USE' in chain.pages[0]
+        assert '- Kubernetes' in chain.pages[0]
+
+    def test_and_says_nothing_about_a_blocklist_when_there_is_none(self, profile):
+        # An empty gaps list is the honest answer when the profile covers the
+        # posting, and a heading over nothing is noise in a prompt.
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert 'WORDS THIS PAGE MAY NOT USE' not in chain.pages[0]
+
+    def test_the_reading_is_bought_once_even_across_a_retry(self, profile):
+        # It sits before the cycle, so a rewritten page does not buy a second
+        # judgement of a profile that has not changed.
+        chain = ScriptedChain(payload(), payload())
+        checker = ScriptedChecker([INVENTED], [], [])
+
+        GraphContentSelector(profile, chain, checker).select('posting', 'en')
+
+        assert (len(chain.pages), len(chain.readings)) == (2, 1)
+
+    def test_a_reading_that_fails_does_not_take_the_page_with_it(self, profile):
+        """The credit bought the resume. A screen missing its match score is
+        worth more than an error where a resume should be -- and the page then
+        falls back to being told the rule rather than the words."""
+        class Half(ScriptedChain):
+            def structure(self, prompt, schema, system=None, avoid=''):
+                if schema.get('title') == 'read_the_fit':
+                    raise RuntimeError('the judging model is down')
+
+                return super().structure(prompt, schema, system, avoid)
+
+        chain = Half(payload())
+        content = GraphContentSelector(
+            profile, chain, ScriptedChecker([])
+        ).select('posting', 'en')
+
+        assert content.summary == 'A summary.'
+        assert content.match_score == 0
+        assert 'WORDS THIS PAGE MAY NOT USE' not in chain.pages[0]
+
+    def test_the_reading_is_asked_for_every_indicator_the_screen_draws(self, profile):
+        """Production stored `match_parts: []`, so the screen drew one number
+        where four rings belong. It was required and it was still dropped: the
+        four most expensive fields in a schema are what a model economises on
+        when the same call also has to write a resume."""
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        required = chain.read_schemas[0]['required']
+
+        for field in ('match_score', 'match_parts', 'match_summary',
+                      'strengths', 'gaps', 'odds', 'tips'):
+            assert field in required
+
+    def test_and_nothing_else_is_competing_for_that_answer(self, profile):
+        chain = ScriptedChain(payload())
+        GraphContentSelector(profile, chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert set(chain.read_schemas[0]['properties']) == {
+            'match_score', 'match_parts', 'match_summary', 'strengths',
+            'gaps', 'coverage', 'odds', 'tips',
+        }
+
+    def test_the_two_calls_are_billed_apart(self, profile):
+        # Rolled into one total they are indistinguishable, and not being able
+        # to see the two halves apart is what hid this whole problem: the bill
+        # said one generation cost one call, and could not say that most of what
+        # that call produced was never printed.
+        class Metered(ScriptedChain):
+            """A chain that reports what it spent, which the plain stub does not."""
+
+            def structure(self, prompt, schema, system=None, avoid=''):
+                answer = super().structure(prompt, schema, system, avoid)
+
+                return replace(answer, usage=ModelUsage(
+                    provider='stub', model='stub-large', input_tokens=100, output_tokens=50,
+                ))
+
+        ledger = RecordingLedger()
+        GraphContentSelector(
+            profile, Metered(payload()), ScriptedChecker([]), usage=ledger,
+        ).select('posting', 'en', resume_id=9, owner='me')
+
+        assert [row[0] for row in ledger.rows] == ['fit', 'selection']
+        assert {row[2:] for row in ledger.rows} == {(9, 'me')}

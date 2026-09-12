@@ -169,12 +169,19 @@ class Settings:
     #: is reliably better at, and this is the one call where it matters -- it
     #: runs once per generation, on a credit somebody paid for.
     #:
-    #: Twice the price per token (Sonnet 5 is $2/$10 per million against Haiku's
-    #: $1/$5) on the call that already costs the most, and cheaper than Sonnet
-    #: 4.6 before it. The cheap questions do not follow it -- see
-    #: `bedrock_claude_gate_model`.
+    #: Twice the price per token on the call that already costs the most. The
+    #: cheap questions do not follow it -- see `bedrock_claude_gate_model`.
+    #:
+    #: **The full id, with the version and the date.** This default read
+    #: `us.anthropic.claude-sonnet-5` for a while, which the Bedrock account
+    #: cannot call: every generation answered 403, fell through the chain to
+    #: Nova Lite, and produced resumes written by the cheapest model available
+    #: while the service looked healthy. A wrong id here does not fail loudly on
+    #: its own -- the chain is built to survive a provider going down -- so the
+    #: value has to be one that has been called, and the chain now logs a 403 as
+    #: the configuration error it is rather than as an outage.
     bedrock_claude_model: str = field(
-        default_factory=lambda: _text('BEDROCK_CLAUDE_MODEL', 'us.anthropic.claude-sonnet-5')
+        default_factory=lambda: _text('BEDROCK_CLAUDE_MODEL', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0')
     )
 
     #: The same provider, for the questions that are not the resume.

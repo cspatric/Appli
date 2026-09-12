@@ -107,7 +107,26 @@ class ProviderChain:
             except Exception as error:  # noqa: BLE001 - any failure drops the link, not the request
                 attempts[provider.name] = _summarise(error)
 
-                log.warning('AI provider failed, trying the next one: %s (%s)', provider.name, error)
+                # A misconfigured link and an unwell one are not the same event,
+                # and logging them at the same level cost months of bad output.
+                # Production had `BEDROCK_CLAUDE_MODEL` set to a model the
+                # account cannot call: every generation answered 403, fell
+                # quietly through to Nova Lite, and produced resumes written by
+                # the cheapest model in the chain while the dashboard showed a
+                # healthy service. A 403 or a 404 is not an outage to ride out,
+                # it is somebody's `.env` being wrong, and it will still be
+                # wrong tomorrow. So it is an error with the fix in the message.
+                if _is_configuration(error):
+                    log.error(
+                        'AI provider %s is refusing every request (%s). This is a '
+                        'configuration problem, not an outage: check the model id and '
+                        'the key for it. Falling through to a weaker model meanwhile.',
+                        provider.name, _summarise(error),
+                    )
+                else:
+                    log.warning(
+                        'AI provider failed, trying the next one: %s (%s)', provider.name, error
+                    )
 
         # Nobody answered. The message lists what each one claimed, because
         # otherwise the page would only say "failed" and the log would have to be
@@ -115,6 +134,21 @@ class ProviderChain:
         detail = ' | '.join(f'{name}: {error}' for name, error in attempts.items())
 
         raise AllProvidersFailed(f'No model answered. {detail}')
+
+
+#: Statuses that mean "you are not allowed to ask this", rather than "not now".
+#:
+#: 401 and 403 are a key or an entitlement; 404 is a model id that does not
+#: exist. None of them gets better by waiting, and all three had been arriving
+#: once per generation, at warning, for as long as the setting was wrong.
+NOT_AN_OUTAGE = (401, 403, 404)
+
+
+def _is_configuration(error: Exception) -> bool:
+    """Is this the deployment being wrong rather than the provider being down?"""
+    response = getattr(error, 'response', None)
+
+    return getattr(response, 'status_code', None) in NOT_AN_OUTAGE
 
 
 def _summarise(error: Exception) -> str:

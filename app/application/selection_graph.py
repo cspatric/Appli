@@ -693,10 +693,18 @@ WHAT TO DO:
    about get a line or two that says what was built and stops. Every record
    keeps at least one bullet: a role with no bullet under it is a line of dates,
    which reads worse than a short entry.
-4. TWO PAGES, WHICH IS ABOUT 24 BULLETS across experience and projects together.
-   That, not the ceilings in the schema, is the real constraint. If it will not
-   fit, take bullets off the least relevant records until it does. Do not take
-   the records off.
+4. TWO PAGES, WHICH IS ABOUT 24 BULLETS across experience and projects
+   together, AND THAT IS A TARGET TO REACH, not a limit to stay under. Come in
+   at eight and you have handed somebody a half empty page, which reads as a
+   thin career whatever the career actually is.
+   Read that again against an undemanding posting, because that is where this
+   goes wrong. When a posting asks for less than this person has done, the
+   answer is NOT one line per record. There is more room, not less: the work
+   that goes beyond what was asked is the reason to interview them rather than
+   the other applicant who exactly meets the bar. Depth follows relevance
+   *within* the page you are filling; it never shrinks the page.
+   Only if it will not fit do you take bullets off the least relevant records,
+   and never the records themselves.
 5. Each section draws only from its matching block of the material: `experience`
    from experience, `education` from education, `certificates` from
    certificates, `projects` from projects. A technical course or a degree is not
@@ -715,8 +723,17 @@ own vocabulary. There is one hard limit, and it is rule one: a word you cannot
 point at something in the MATERIAL for is an invention. Never reach for a keyword
 because the posting wants it.
 
-BULLETS. One line each. Open with a verb -- present tense for a role still held,
-past for the rest -- and close on what changed, not on what the duties were. "Cut
+BULLETS. One line each, and NAME WHAT IT WAS BUILT WITH. "Developed backend
+solutions for the Pacaembu app" is a sentence about nothing: every backend
+engineer alive could have written it, no reader learns anything, and no search
+over the posting's vocabulary finds it. "Built the Pacaembu order service in
+Node.js with DDD, against a Postgres store behind a Redis queue" is the same
+fact with the content left in. The material names the stack for every record;
+if a bullet you have written could describe a different project, put the stack
+back into it.
+
+Open with a verb -- present tense for a role still held, past for the rest --
+and close on what changed, not on what the duties were. "Cut
 checkout p95 from 1.2s to 180ms by moving the fee lookup off the request path"
 beats "Responsible for backend performance". Keep every number the material gives
 you and invent none; where the material has no number, name the scope instead
@@ -726,17 +743,28 @@ fixing bugs and breaking down tasks" says nothing about anybody and is worse tha
 no bullet at all: if that is the best a record can give, name what was built
 instead.
 
-THE SUMMARY. Three or four lines, no "I". Name no technology that is absent from
-AVAILABLE SKILLS. This is the sentence where the advert's favourite word gets
-smuggled onto the page, because "with experience in Kubernetes" reads so
-naturally there and nothing around it looks like a claim. It is a claim, it is
-the one an interviewer opens with, and a page that survives every other check
-and fails on this line is worse than one that never tried.
+THE SUMMARY. Three or four lines, in the implied first person: no "I", and
+equally no "this professional", "the candidate", "este profissional" or "o
+profissional". Those turn a resume into a reference letter somebody else wrote
+about them, and it is their own page. Start with the noun: "Engenheiro de
+software com...", never "Este profissional tem...".
+
+Name no technology that is absent from AVAILABLE SKILLS. This is the
+sentence where the advert's favourite word gets smuggled onto the page,
+because "with experience in Kubernetes" reads so naturally there and
+nothing around it looks like a claim. It is a claim, it is the one an
+interviewer opens with, and a page that survives every other check and
+fails on this line is worse than one that never tried.
 
 HOW MANY YEARS. If the block above, where this person describes themselves, says
 how long they have been working, THAT is the number that goes on the page. It is
 theirs, they know their own history, and it counts work that never became an
 entry in a list of jobs. Work it out from the dates only when they say nothing.
+
+NEVER TAKE THE NUMBER FROM THE POSTING. An advert asking for "more than 1 year
+of experience" is stating its own bar, not this person's history, and a summary
+that opens "with more than one year of experience" because the advert said so
+has copied a requirement onto a candidate. That happened on a real page.
 
 Never contradict a span they gave you. The oldest entry in a profile is the
 oldest one somebody chose to type, not the year they started: subtracting from

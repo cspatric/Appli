@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import httpx
 import pytest
 
@@ -50,6 +52,74 @@ class TestTolerantParsing:
     @pytest.mark.parametrize('rubbish', ['', 'no object here', '{"broken":', '[1, 2]'])
     def test_anything_else_is_none(self, rubbish):
         assert extract_json(rubbish) is None
+
+
+class TestTellingAMisconfiguredLinkFromAnUnwellOne:
+    """The failure that cost the most and looked like nothing.
+
+    Production had `BEDROCK_CLAUDE_MODEL` set to a model the Bedrock account
+    cannot call. Every generation answered 403, the chain fell through to Nova
+    Lite exactly as it is built to, and resumes came out written by the cheapest
+    model in the chain while the service looked healthy and the log said
+    "warning" once a generation, which is what a busy log says all day.
+
+    A 403 is not an outage to ride out. It is a deployment being wrong, it will
+    be wrong tomorrow, and it has a fix somebody can act on.
+    """
+
+    def refusing(self, status):
+        request = httpx.Request('POST', 'https://bedrock-runtime.example/converse')
+        response = httpx.Response(status, request=request)
+
+        return FakeProvider(
+            'claude', error=httpx.HTTPStatusError('no', request=request, response=response)
+        )
+
+    @pytest.mark.parametrize('status', [401, 403, 404])
+    def test_a_refusal_is_logged_as_a_configuration_error(self, status, caplog):
+        healthy = FakeProvider('nova', payload={'ok': 1})
+
+        with caplog.at_level('WARNING'):
+            ProviderChain([self.refusing(status), healthy]).structure('p', {})
+
+        shouted = [one for one in caplog.records if one.levelname == 'ERROR']
+
+        assert len(shouted) == 1
+        assert 'configuration problem' in shouted[0].getMessage()
+
+    def test_and_a_real_outage_is_not(self, caplog):
+        # 503 is the free tier at a busy hour, which is what the fallback is for.
+        healthy = FakeProvider('nova', payload={'ok': 1})
+
+        with caplog.at_level('WARNING'):
+            ProviderChain([self.refusing(503), healthy]).structure('p', {})
+
+        assert [one.levelname for one in caplog.records] == ['WARNING']
+
+    def test_the_request_still_falls_through_either_way(self):
+        """It shouts, it does not stop. A loud log must not become an outage of
+        its own on the day a key expires."""
+        healthy = FakeProvider('nova', payload={'ok': 1})
+
+        answer = ProviderChain([self.refusing(403), healthy]).structure('p', {})
+
+        assert answer.provider == 'nova'
+
+
+class TestTheModelIdIsOneTheAccountCanCall:
+    def test_the_default_carries_a_version_and_a_date(self):
+        """`us.anthropic.claude-sonnet-5` was the default and answers 403.
+
+        A Bedrock id without a version suffix is not an id, and the failure it
+        causes is silent by design: the chain survives a provider going down,
+        which is the same shape as a provider that was never reachable.
+        """
+        from app.config import Settings
+
+        model = Settings().bedrock_claude_model
+
+        assert re.search(r'-v\d+:\d+$', model), model
+        assert re.search(r'-20\d{6}-', model), model
 
 
 class TestProviderChain:

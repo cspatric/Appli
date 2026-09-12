@@ -921,6 +921,71 @@ JUDGEMENT_SCHEMA: dict[str, Any] = {
 }
 
 
+#: What to ask somebody before writing their résumé.
+#:
+#: The shape is small on purpose. Each item has to survive being turned into a
+#: line of somebody's profile if they answer yes, so it carries the thing itself
+#: -- named as the posting names it -- and where it would go, and the sentence
+#: that asks about it.
+PROFILE_QUESTIONS_SCHEMA: dict[str, Any] = {
+    'title': 'ask_about_profile',
+    'description': (
+        'The named things this posting asks for that the profile does not show, '
+        'each as a question the candidate can answer yes or no. An empty list is '
+        'the right answer when the profile already covers the posting.'
+    ),
+    'type': 'object',
+    'properties': {
+        'questions': {
+            'type': 'array',
+            'maxItems': 5,
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'skill': {
+                        'type': 'string',
+                        'description': (
+                            'The thing itself, named exactly as the posting names it and '
+                            'in no more than four words: "BigQuery", "jQuery", "Salesforce '
+                            'Flow". This is written into the profile verbatim if they say '
+                            'yes, so it is a name and not a sentence.'
+                        ),
+                        'maxLength': 60,
+                    },
+                    'family': {
+                        'type': 'string',
+                        'description': (
+                            'Which group of skills it belongs with: "Frontend", "Dados", '
+                            '"Cloud". Used to file the answer in the profile beside things '
+                            'of the same kind. Two words at most, in the language of the '
+                            'question.'
+                        ),
+                        'maxLength': 40,
+                    },
+                    'question': {
+                        'type': 'string',
+                        'description': (
+                            'One sentence asking whether they have worked with it, '
+                            'addressed to them, answerable yes or no. It is read on its '
+                            'own in the middle of the screen, so it has to make sense '
+                            'with no other question beside it.'
+                        ),
+                        'maxLength': 160,
+                    },
+                },
+                'required': ['skill', 'question'],
+            },
+        },
+    },
+    'required': ['questions'],
+}
+
+
+def profile_questions_schema() -> dict[str, Any]:
+    """What to ask before generating. See ``PROFILE_QUESTIONS_SCHEMA``."""
+    return PROFILE_QUESTIONS_SCHEMA
+
+
 def scraped_posting_schema() -> dict[str, Any]:
     """The shape the importer answers in, having been shown a fetched page."""
     return SCRAPED_POSTING_SCHEMA

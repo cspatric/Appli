@@ -585,6 +585,51 @@ class VectorStore(Protocol):
         """Remove these chunks, for a record that no longer exists."""
 
 @runtime_checkable
+class StructuredAnswer(Protocol):
+    """What a model returned, who returned it, and what it consumed.
+
+    The shape ``ProviderChain.structure`` already answers in. It is written here
+    so a use case can name what it needs without importing the adapter that
+    provides it.
+    """
+
+    # Read-only on purpose: what implements this is a frozen dataclass, and a
+    # protocol whose members are plain attributes demands settable ones.
+    @property
+    def payload(self) -> dict[str, Any]: ...
+
+    @property
+    def provider(self) -> str: ...
+
+    @property
+    def usage(self) -> ModelUsage | None: ...
+
+
+@runtime_checkable
+class StructuredModel(Protocol):
+    """A model that answers in the shape it is given, or does not answer.
+
+    The port five use cases still do without: they name ``ProviderChain``, the
+    concrete fallback chain, and ``test_architecture`` records that as debt. It
+    is written here for the sixth, which needs nothing the chain's own class
+    adds -- a prompt, a schema, an answer -- and paying the debt one file at a
+    time is how it gets paid at all.
+
+    ``structure`` raises when no link in the chain could answer. That is part of
+    the contract: a caller decides for itself whether a missing answer is fatal
+    (the reading) or simply a feature that does not happen this time (the
+    questions).
+    """
+
+    @property
+    def is_available(self) -> bool:
+        """Whether anything is configured to answer at all."""
+
+    def structure(self, prompt: str, schema: dict[str, Any]) -> StructuredAnswer:
+        """Ask for an object of that shape. Raises when nothing answered."""
+
+
+@runtime_checkable
 class UsageLedger(Protocol):
     """Where a model call's token count is recorded.
 

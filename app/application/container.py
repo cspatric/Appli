@@ -68,6 +68,7 @@ from ..infrastructure.scraping.playwright_fetcher import NoPageFetcher, Playwrig
 from ..infrastructure.telemetry.recording_usage import RecordingUsageLedger
 from ..infrastructure.vectors.factory import build_vector_store
 from .accounts import Accounts
+from .ask_about_profile import AskAboutProfile
 from .avatars import Avatars
 from .billing import LOCAL_OWNER, Billing
 from .checkout import CheckoutService
@@ -142,6 +143,7 @@ class Services:
     close_account: CloseAccount
     #: The cheap reading of a posting, shown beside the form that pastes it.
     read_posting: ReadPosting
+    ask_about_profile: AskAboutProfile
     #: A link turned into the advert behind it, which is the first thing the
     #: generate page asks for. Refuses rather than guesses -- see
     #: ``import_posting.py``.
@@ -410,6 +412,10 @@ def build_services(settings: Settings | None = None) -> Services:
         read_posting=ReadPosting(
             build_gate_chain(settings), profile, insights, usage, translator
         ),
+        # The gate chain a third time. Comparing a posting against a list of
+        # what somebody has written down is not work for the model that writes
+        # the résumé — see `ask_about_profile.py`.
+        ask_about_profile=AskAboutProfile(build_gate_chain(settings), profile, usage),
         # The gate chain again, for the same reason: deciding what a page is, and
         # copying an advert out of it, is not work for the model that writes the
         # resume. The fetcher is the null one when this instance has no browser

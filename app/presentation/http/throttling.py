@@ -91,6 +91,9 @@ POLICIES: dict[str, Policy] = {
     'resumes.generate': Policy(per_ip=20, window=HOUR, per_account=12, ip_always=True),
     'resumes.import_posting': Policy(per_ip=30, window=HOUR, per_account=20, ip_always=True),
     'resumes.read_posting': Policy(per_ip=60, window=HOUR, per_account=40, ip_always=True),
+    # Tighter than the reading and looser than the generation: it is one model
+    # call per résumé somebody is about to pay for, and nothing else triggers it.
+    'resumes.profile_questions': Policy(per_ip=30, window=HOUR, per_account=20, ip_always=True),
     'resumes.template_example': Policy(per_ip=60, window=HOUR, per_account=60),
     'resumes.replace_profile_photo': Policy(per_ip=30, window=HOUR, per_account=30),
 

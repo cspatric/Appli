@@ -49,6 +49,37 @@ class StubReader:
         ))
 
 
+class StubAsker:
+    """The questions, without the model that writes them."""
+
+    def __init__(self, questions=None, failure=None):
+        self.questions = questions if questions is not None else []
+        self.failure = failure
+        self.calls: list[tuple[str, str, str | None]] = []
+
+    def __call__(self, posting, *, language='en', owner=None):
+        self.calls.append((posting, language, owner))
+
+        if self.failure is not None:
+            raise self.failure
+
+        return list(self.questions)
+
+
+@pytest.fixture
+def asker(secured_app):
+    """Swap the question writer for the stub, where the route will find it.
+
+    On `secured_app`, not `app`: this endpoint carries a digest of somebody's
+    profile, so every test of it signs in, and a signed-in test runs against
+    the application built with sign-in required.
+    """
+    stub = StubAsker()
+    object.__setattr__(services_of(secured_app), 'ask_about_profile', stub)
+
+    return stub
+
+
 @pytest.fixture
 def reader(app):
     """Swap the reader for the stub, where the route will find it."""
@@ -508,3 +539,62 @@ class TestTheOtherLanguages:
         assert found is not None
         assert found[0].title == 'Segunda tentativa'
         assert store.languages(internal) == ['pt']
+
+
+class TestWhatToAskBeforeGenerating:
+    """The endpoint the quiz reads.
+
+    What it is for: a profile is always out of date, the generator may only
+    claim what the profile backs, and the two together cost somebody a job they
+    were qualified for. The answers go into the profile through
+    `PUT /api/profile/skills`; nothing here reaches the generator by itself.
+    """
+
+    def test_it_answers_with_the_questions_and_the_posting_it_read(
+        self, secured_client, sign_in, asker, post,
+    ):
+        sign_in(secured_client)
+        asker.questions = [
+            {'skill': 'BigQuery', 'question': 'Você já usou BigQuery?', 'family': 'Dados'},
+        ]
+
+        answer = post(
+            secured_client,
+            '/api/postings/questions',
+            json={'job_posting': POSTING, 'language': 'pt'},
+        )
+
+        assert answer.status_code == 200
+        assert answer.get_json()['questions'] == [
+            {'skill': 'BigQuery', 'question': 'Você já usou BigQuery?', 'family': 'Dados'},
+        ]
+        assert asker.calls[0][0] == POSTING
+        assert asker.calls[0][1] == 'pt'
+
+    def test_nothing_to_ask_is_an_answer_and_not_an_error(
+        self, secured_client, sign_in, asker, post,
+    ):
+        # The usual case: the profile already covers what the posting names.
+        sign_in(secured_client)
+
+        answer = post(secured_client, '/api/postings/questions', json={'job_posting': POSTING})
+
+        assert answer.status_code == 200
+        assert answer.get_json()['questions'] == []
+
+    def test_a_posting_too_short_to_read_is_refused_before_any_model(
+        self, secured_client, sign_in, asker, post,
+    ):
+        sign_in(secured_client)
+
+        answer = post(secured_client, '/api/postings/questions', json={'job_posting': 'hi'})
+
+        assert answer.status_code == 422
+        assert asker.calls == []
+
+    def test_it_is_behind_the_sign_in(self, secured_client):
+        # The prompt carries a digest of somebody's profile. Nothing about this
+        # is public.
+        assert secured_client.post(
+            '/api/postings/questions', json={'job_posting': POSTING},
+        ).status_code == 401

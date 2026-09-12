@@ -136,6 +136,45 @@ class PostingReadingRequest(BaseModel):
     language: Language = Field(default='en', description='Language to answer in.')
 
 
+class ProfileQuestion(BaseModel):
+    """One thing the posting asks for that the profile does not mention.
+
+    Asked before the résumé is written, and answered into the profile: a yes
+    puts `skill` where every other fact about this person lives, which is the
+    only place the generator may take a claim from.
+    """
+
+    skill: str = Field(description='The thing itself, named as the posting names it.')
+    question: str = Field(description='One sentence, answerable yes or no, in the language asked for.')
+    family: str = Field(
+        default='',
+        description='Which group of skills it would join in the profile. Empty when the model did not say.',
+    )
+
+
+class ProfileQuestionsRequest(BaseModel):
+    """A posting to compare against the profile, before generating from it."""
+
+    job_posting: str = Field(
+        min_length=40,
+        max_length=12000,
+        description='The full text of the posting, as it will be sent to generate.',
+    )
+    language: Language = Field(default='en', description='Language the questions are written in.')
+
+
+class ProfileQuestions(BaseModel):
+    """What to ask, or nothing.
+
+    An empty list is a complete answer and the common one: it means the profile
+    already covers what this posting names, and the generator has everything it
+    needs. It is also what comes back when no small model is configured, so a
+    deployment without one simply never asks.
+    """
+
+    questions: list[ProfileQuestion] = Field(default_factory=list)
+
+
 class SkillGap(BaseModel):
     """Something the posting asks for that the profile does not show.
 

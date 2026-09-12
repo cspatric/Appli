@@ -68,6 +68,8 @@ from .schemas import (
     ProfileEntry,
     ProfileOverview,
     ProfileProject,
+    ProfileQuestions,
+    ProfileQuestionsRequest,
     ProfileSectionUpdate,
     PurchaseRequest,
     PurchaseResult,
@@ -658,6 +660,60 @@ def read_posting() -> Any:
         return _fail(str(unreadable), 503)
 
     return jsonify(JobInsightModel.of(insight).model_dump())
+
+
+@blueprint.post('/api/postings/questions')
+@login_required
+@document(
+    summary='What to ask the candidate before writing this resume',
+    description="""
+    One call to the price-ordered chain, comparing the posting against what this
+    account has written about itself. It answers with the named things the
+    posting asks for that the profile does not show, each as a question that can
+    be answered yes or no.
+
+    It exists because a profile is always out of date. The generator may only
+    claim what the profile backs, which is what keeps a resume honest and is
+    also what costs somebody a job they were qualified for: the posting asks for
+    BigQuery, the profile never mentioned it, and the page reports a gap to
+    somebody who has used it for years.
+
+    A yes belongs in the profile, not in the generation request. Write it with
+    `PUT /api/profile/skills` before generating, and the resume picks it up the
+    way it picks up everything else about this person. Nothing here reaches the
+    generator by itself.
+
+    An empty list is the usual answer and a complete one. So is the answer when
+    no small model is configured: asking is an improvement on the way to a
+    resume, never a gate in front of one.
+    """,
+    tags=[TAG],
+    request=ProfileQuestionsRequest,
+    responses={
+        200: ProfileQuestions,
+        401: ErrorResponse,
+        422: ErrorResponse,
+        429: ErrorResponse,
+    },
+)
+def profile_questions() -> Any:
+    pieces = services()
+
+    try:
+        payload = ProfileQuestionsRequest.model_validate(request.get_json(silent=True) or {})
+    except ValidationError as error:
+        return _fail(_first_validation_message(error), 422)
+
+    questions = pieces.ask_about_profile(
+        payload.job_posting,
+        language=payload.language,
+        owner=current_owner(),
+    )
+
+    # Validated rather than constructed: what comes back is a list of plain
+    # dictionaries from the use case, and this is the boundary that turns them
+    # into the published shape.
+    return jsonify(ProfileQuestions.model_validate({'questions': questions}).model_dump())
 
 
 @blueprint.get('/api/postings/reading/<uuid:insight_id>')

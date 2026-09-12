@@ -14,6 +14,15 @@ not show — each phrased as a question the person can answer yes or no. What th
 say yes to goes into their profile, and the generation that follows reads it
 from there like any other fact about them.
 
+**The model lists; this decides.** It used to be asked which of the posting's
+demands the profile was missing, and it was bad at it in both directions on the
+same screen: it asked about React, which the profile lists, twice about Node.js,
+and never about Bootstrap, which the résumé then reported as a gap. So the model
+now names everything the posting asks for -- extraction, which a cheap model is
+good at -- and the comparison against the profile happens here, against the same
+sieve the fidelity check uses. A judgement a set intersection can make is not a
+judgement to buy from a model.
+
 **Why the answers go to the profile and not straight to the generator.** Passing
 them to the generation alone would mean a résumé claiming something the profile
 does not back, which is the one thing this application refuses to do — the
@@ -43,6 +52,7 @@ import logging
 from dataclasses import replace
 from typing import Any
 
+from ..domain.fidelity import matches, names_in, normalise
 from ..domain.house_style import plain_tree
 from ..domain.ports import ProfileReader, StructuredModel, UsageLedger
 from ..domain.resume_schema import profile_questions_schema
@@ -61,6 +71,15 @@ DIGEST_ENTRIES = 6
 #: résumé is written, and a form that takes longer than the thing it improves is
 #: a form people click past.
 MAX_QUESTIONS = 5
+
+#: How many the model may name before the filter runs.
+#:
+#: More than are ever asked, because the model lists everything the posting
+#: names and the *code* decides which of those the profile is missing. Cut to
+#: five before that comparison and the five it happened to pick first are the
+#: only ones anybody can be asked about -- which is how a posting that wanted
+#: Bootstrap produced five questions with Bootstrap not among them.
+MAX_NAMED = 12
 
 
 class AskAboutProfile:
@@ -110,7 +129,18 @@ class AskAboutProfile:
             # how many generations it improved.
             self._usage.record(replace(answer.usage, purpose='questions', attempt=1), owner=owner)
 
-        return _questions(plain_tree(answer.payload).get('questions'))
+        named = _questions(plain_tree(answer.payload).get('questions'))
+        # The model lists what the posting wants; this decides what is missing.
+        worth_asking = _unanswered(named, profile)[:MAX_QUESTIONS]
+
+        if len(worth_asking) < len(named):
+            dropped = [one['skill'] for one in named if one not in worth_asking]
+            log.info(
+                'Asking %s of %s named: dropped %s',
+                len(worth_asking), len(named), ', '.join(dropped),
+            )
+
+        return worth_asking
 
     def _digest(self, profile: ProfileReader) -> str:
         """What this person already says they have, in a few lines.
@@ -148,27 +178,59 @@ class AskAboutProfile:
         name = LANGUAGE_NAMES.get(language, 'English')
 
         return (
-            'A person is about to generate a resume for the posting below. What '
-            'they have written about themselves is under it, and it is incomplete '
-            '— people write a profile once and do not list everything they have '
-            'ever used.\n\n'
-            'Find what this posting names that their profile does not show, and ask '
-            'about it. One question each, answerable with yes or no, written in '
-            f'{name}, addressed to them.\n\n'
-            'Rules that decide whether this is worth their time:\n'
-            '- Only named things: a tool, a language, a platform, a certification, '
-            'a database. Never a quality — "are you collaborative" asks nothing.\n'
+            'A person is about to generate a resume for the posting below. List '
+            'every named thing the posting asks for, each written as a question '
+            f'they can answer yes or no, in {name}, addressed to them.\n\n'
+            'What to name, and what not to:\n'
+            '- Named things only: a tool, a language, a platform, a database, a '
+            'certification. Never a quality - "are you collaborative" asks '
+            'nothing and cannot be answered into a profile.\n'
             '- Only things a person could plausibly have and simply not have '
             'written down. Not years of seniority, not a degree they either hold '
             'or do not.\n'
-            '- Nothing the profile already shows, in any form: if it lists '
-            'PostgreSQL, do not ask about SQL.\n'
-            '- The best few, hardest requirement first. Fewer is better than '
-            f'padding; at most {MAX_QUESTIONS}. An empty list is a correct answer '
-            'when the profile covers the posting.\n\n'
+            '- One thing per question. "Node.js and Express" is two.\n'
+            '- Never the same thing twice, however the posting spells it.\n'
+            '- Hardest requirement first, at most twelve.\n\n'
+            'List them whether or not the profile below shows them. Which ones '
+            'are missing is worked out after you answer, by comparing your list '
+            'against that profile - so leaving something out because you judged '
+            'they already have it only means nobody is ever asked about it. Your '
+            'job is the posting; the comparison is not yours to make.\n\n'
             f'THE POSTING\n{posting}\n\n'
-            f'WHAT THEY HAVE WRITTEN\n{digest or "(nothing yet)"}\n'
+            f'WHAT THEY HAVE WRITTEN, for context only\n{digest or "(nothing yet)"}\n'
         )
+
+
+def _unanswered(asked: list[dict[str, str]], profile: ProfileReader) -> list[dict[str, str]]:
+    """The questions that are actually questions.
+
+    Two ways a question is a waste of somebody's time, and the model produced
+    both on the same screen: it asked about React, which the profile lists, and
+    it asked about Node.js twice in one batch. The prompt forbids the first and
+    implies the second. Neither instruction held, so neither is trusted here.
+
+    The profile sieve is the one the fidelity check uses -- skills, and what is
+    tagged on a project or a job -- so a skill the *previous* quiz wrote into
+    the profile is never asked about again either. That is the loop this closes:
+    without it, saying yes puts a skill in the profile and the next generation
+    asks about it as though nothing had happened.
+    """
+    known = names_in(profile)
+    kept: list[dict[str, str]] = []
+
+    for question in asked:
+        skill = question['skill']
+
+        if matches(skill, known):
+            continue
+
+        # And not the same thing twice in one batch.
+        if any(matches(skill, [normalise(one['skill'])]) for one in kept):
+            continue
+
+        kept.append(question)
+
+    return kept
 
 
 def _questions(raw: Any) -> list[dict[str, str]]:
@@ -198,4 +260,4 @@ def _questions(raw: Any) -> list[dict[str, str]]:
             'family': str(item.get('family') or '').strip(),
         })
 
-    return found[:MAX_QUESTIONS]
+    return found[:MAX_NAMED]

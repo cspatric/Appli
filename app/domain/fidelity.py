@@ -82,7 +82,7 @@ def _before_pipe(text: Any) -> str:
     return str(text or '').split('|')[0]
 
 
-def _matches(name: Any, known: Iterable[str]) -> bool:
+def matches(name: Any, known: Iterable[str]) -> bool:
     """Does this name line up with anything known?
 
     Word-set containment in both directions, because the model shortens and
@@ -102,6 +102,17 @@ def _matches(name: Any, known: Iterable[str]) -> bool:
             return True
 
     return False
+
+
+def names_in(profile: ProfileReader) -> set[str]:
+    """Everything this profile names anywhere, normalised and ready to compare.
+
+    Skill families, the technologies in them, and what is tagged on a project or
+    a job. Public because two different questions turn on it and only one of
+    them is a fidelity check: "is the résumé claiming something unsupported"
+    and "is the page about to tell somebody to learn what they already have".
+    """
+    return _ProfileIndex(profile).named
 
 
 class _ProfileIndex:
@@ -236,7 +247,7 @@ class ProfileFidelityChecker:
         for gap in content.gaps:
             skill = str(gap.get('skill') or '')
 
-            if skill and _matches(skill, index.named):
+            if skill and matches(skill, index.named):
                 dropped.append(skill)
             else:
                 kept.append(gap)
@@ -263,7 +274,7 @@ class ProfileFidelityChecker:
 
         for position, entry in enumerate(content.experience):
             name = _before_pipe(entry.get('role'))
-            known = next((key for key in index.companies if _matches(name, [key])), None)
+            known = next((key for key in index.companies if matches(name, [key])), None)
 
             if known is None:
                 findings.append(FidelityFinding(
@@ -293,7 +304,7 @@ class ProfileFidelityChecker:
         for section, entries, name_field in sections:
             for position, entry in enumerate(entries):
                 institution = entry.get('institution')
-                known = next((key for key in index.institutions if _matches(institution, [key])), None)
+                known = next((key for key in index.institutions if matches(institution, [key])), None)
 
                 if known is None:
                     findings.append(FidelityFinding(
@@ -312,7 +323,7 @@ class ProfileFidelityChecker:
                     if finding:
                         findings.append(finding)
 
-                if not _matches(entry.get(name_field), index.qualifications):
+                if not matches(entry.get(name_field), index.qualifications):
                     findings.append(FidelityFinding(
                         field=f'{section}[{position}].{name_field}',
                         value=str(entry.get(name_field) or ''),
@@ -326,7 +337,7 @@ class ProfileFidelityChecker:
         findings = []
 
         for position, entry in enumerate(content.projects):
-            if not _matches(_before_pipe(entry.get('name')), index.projects):
+            if not matches(_before_pipe(entry.get('name')), index.projects):
                 findings.append(FidelityFinding(
                     field=f'projects[{position}].name',
                     value=str(entry.get('name') or ''),
@@ -449,7 +460,7 @@ class ProfileFidelityChecker:
         findings = []
 
         for position, group in enumerate(content.skills):
-            if not _matches(group.get('label'), index.families):
+            if not matches(group.get('label'), index.families):
                 findings.append(FidelityFinding(
                     field=f'skills[{position}].label',
                     value=str(group.get('label') or ''),
@@ -457,7 +468,7 @@ class ProfileFidelityChecker:
                 ))
 
             for part in re.split(r'[,;]', str(group.get('technologies') or '')):
-                if normalise(part) and not _matches(part, index.technologies):
+                if normalise(part) and not matches(part, index.technologies):
                     findings.append(FidelityFinding(
                         field=f'skills[{position}].technologies',
                         value=part.strip(),

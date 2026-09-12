@@ -97,12 +97,33 @@ class TestWhatItAsks:
     def test_and_no_more_than_the_few_anybody_will_answer(self, profile):
         many = [
             {'skill': f'Thing {index}', 'question': f'Você já usou Thing {index}?'}
-            for index in range(12)
+            for index in range(20)
         ]
 
         asked = AskAboutProfile(StubChain({'questions': many}), profile)('x' * 60)
 
         assert len(asked) == MAX_QUESTIONS
+
+    def test_the_cut_to_five_happens_after_the_profile_is_compared(self, profile):
+        # The order matters and the bug it prevents is real: cut first and the
+        # five the model happened to name first are the only ones anybody can be
+        # asked about, however many of them the profile already answers. A
+        # posting that wanted Bootstrap produced five questions with Bootstrap
+        # not among them.
+        chain = StubChain({'questions': [
+            # The fixture profile has all five of these.
+            {'skill': 'Python (FastAPI)', 'question': 'Python?'},
+            {'skill': 'PHP (Laravel)', 'question': 'Laravel?'},
+            {'skill': 'PostgreSQL (and pgvector)', 'question': 'Postgres?'},
+            {'skill': 'Redis', 'question': 'Redis?'},
+            {'skill': 'Python', 'question': 'Python de novo?'},
+            # And this one it does not.
+            {'skill': 'Bootstrap', 'question': 'Você já usou Bootstrap?'},
+        ]})
+
+        asked = AskAboutProfile(chain, profile)('x' * 60)
+
+        assert [one['skill'] for one in asked] == ['Bootstrap']
 
     def test_the_call_is_billed_as_its_own_kind_of_work(self, profile):
         # So the bill can answer what asking costs against the generations it
@@ -113,6 +134,51 @@ class TestWhatItAsks:
         AskAboutProfile(StubChain(usage=usage), profile, ledger)('x' * 60, owner='someone')
 
         assert [one.purpose for one in ledger.written] == ['questions']
+
+
+class TestWhatIsNotWorthAsking:
+    """Two ways a question wastes somebody's time, both seen on one screen.
+
+    The model asked whether the candidate had worked with React, which their
+    profile lists, and it asked about Node.js twice in the same batch. The
+    prompt forbids the first and implies the second; neither held.
+
+    The second one matters more than it looks: the answers are written into the
+    profile, so a quiz that asks about what the profile already says is a loop
+    that never closes -- say yes, it is saved, and the next generation asks
+    again as though nothing had happened.
+    """
+
+    def test_it_does_not_ask_about_what_the_profile_already_lists(self, profile):
+        # The fixture profile has "Python (FastAPI)" and "Redis" in its
+        # families, and PostgreSQL tagged on a project.
+        chain = StubChain({'questions': [
+            {'skill': 'Redis', 'question': 'Você já usou Redis?'},
+            {'skill': 'PostgreSQL', 'question': 'Você já usou PostgreSQL?'},
+            {'skill': 'BigQuery', 'question': 'Você já usou BigQuery?'},
+        ]})
+
+        asked = AskAboutProfile(chain, profile)('x' * 60)
+
+        assert [one['skill'] for one in asked] == ['BigQuery']
+
+    def test_nor_the_same_thing_twice_in_one_batch(self, profile):
+        chain = StubChain({'questions': [
+            {'skill': 'Node.js', 'question': 'Você já trabalhou com Node.js?'},
+            {'skill': 'Kafka', 'question': 'Você já usou Kafka?'},
+            {'skill': 'Node.js', 'question': 'Você tem experiência com Node.js?'},
+        ]})
+
+        asked = AskAboutProfile(chain, profile)('x' * 60)
+
+        assert [one['skill'] for one in asked] == ['Node.js', 'Kafka']
+
+    def test_and_answers_nothing_when_the_profile_covers_the_lot(self, profile):
+        chain = StubChain({'questions': [
+            {'skill': 'Redis', 'question': 'Você já usou Redis?'},
+        ]})
+
+        assert AskAboutProfile(chain, profile)('x' * 60) == []
 
 
 class TestWhenItCannotAsk:

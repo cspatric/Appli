@@ -930,15 +930,20 @@ JUDGEMENT_SCHEMA: dict[str, Any] = {
 PROFILE_QUESTIONS_SCHEMA: dict[str, Any] = {
     'title': 'ask_about_profile',
     'description': (
-        'The named things this posting asks for that the profile does not show, '
-        'each as a question the candidate can answer yes or no. An empty list is '
-        'the right answer when the profile already covers the posting.'
+        'Every named thing this posting asks for, each written as a question the '
+        'candidate can answer yes or no. List them whether or not the profile '
+        'shows them: which ones are actually missing is decided after you answer, '
+        'by comparing your list against the profile, and a thing you leave out '
+        'because you judged they have it is a thing nobody will ever ask about.'
     ),
     'type': 'object',
     'properties': {
         'questions': {
             'type': 'array',
-            'maxItems': 5,
+            # Longer than the page shows on purpose: the caller drops what the
+            # profile already names and keeps the first few of what is left, so
+            # a list cut short here is a question that never gets asked.
+            'maxItems': 12,
             'items': {
                 'type': 'object',
                 'properties': {

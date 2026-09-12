@@ -96,6 +96,13 @@ class ScriptedChecker:
 
         return list(found)
 
+    def drop_covered_gaps(self, content, owner=None):
+        # The real one takes out the gaps the profile already names. Nothing
+        # in this file is about that, so it takes out nothing and says so.
+        self.dropped_for = owner
+
+        return []
+
 
 class CountingEmbedder:
     """Vectors from the text's own letters, so similarity is deterministic.

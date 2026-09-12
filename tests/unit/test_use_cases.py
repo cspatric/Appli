@@ -33,6 +33,9 @@ class StubChecker:
 
         return self.findings
 
+    def drop_covered_gaps(self, content, owner=None):
+        return []
+
 
 class StubRenderer:
     def render(self, content, language, template=None, owner=None):

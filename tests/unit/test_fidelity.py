@@ -254,3 +254,48 @@ class TestASummaryMayNotClaimYearsNothingBacks:
         # Somebody may describe the part of their career that counts. It is
         # their page and a resume is allowed to be modest.
         assert self.years(checker.check(self.summary('Um ano em pagamentos'))) == []
+
+
+class TestAGapThatIsNotAGap:
+    """The other direction: a page telling somebody to learn what they have.
+
+    This is not hypothetical. The questions asked before a generation write a
+    confirmed skill straight into the profile; on the very next call the model
+    was given that profile, was asked to leave out what the material covers,
+    and still returned the freshly written skill as missing — under a heading
+    that reads "what the vacancy wants and you do not have yet", with a button
+    offering to put it on a learning roadmap.
+    """
+
+    def test_a_skill_the_profile_lists_is_not_missing(self, checker):
+        page = content(gaps=[
+            {'skill': 'Redis', 'why': 'Would be worth learning.'},
+            {'skill': 'Kubernetes', 'why': 'You already ship in Docker.'},
+        ])
+
+        dropped = checker.drop_covered_gaps(page)
+
+        assert dropped == ['Redis']
+        assert [gap['skill'] for gap in page.gaps] == ['Kubernetes']
+
+    def test_and_neither_is_one_only_a_project_names(self, checker):
+        # A person who tagged a project with something and never added it to a
+        # skill family still has it. Reading their profile more narrowly than
+        # they wrote it is how this bug happens twice.
+        page = content(gaps=[{'skill': 'PostgreSQL', 'why': 'Databases matter.'}])
+
+        assert checker.drop_covered_gaps(page) == ['PostgreSQL']
+        assert page.gaps == []
+
+    def test_a_near_miss_is_still_a_gap(self, checker):
+        # "PHP puro" is not "PHP (Laravel)": the framework is the thing they
+        # have, and dropping the gap would hide something real.
+        page = content(gaps=[{'skill': 'PHP puro', 'why': 'Same language, no framework.'}])
+
+        assert checker.drop_covered_gaps(page) == []
+        assert [gap['skill'] for gap in page.gaps] == ['PHP puro']
+
+    def test_an_empty_list_is_left_alone_without_reading_the_profile(self, checker):
+        page = content(gaps=[])
+
+        assert checker.drop_covered_gaps(page) == []

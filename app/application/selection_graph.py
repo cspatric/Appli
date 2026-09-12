@@ -234,6 +234,17 @@ class GraphContentSelector:
         # lets you compare results later, and explain one that came out badly.
         content.provider = final.get('provider', '')
 
+        # Before the findings, and before anybody reads the list: a gap the
+        # profile already names is not a gap. The model is told to leave those
+        # out and does not always -- a skill confirmed in the questions, written
+        # into the profile a second before this call, came back as "you still
+        # need to learn this" with the new line in the prompt. Asking is a
+        # request; this is arithmetic.
+        covered = self._fidelity.drop_covered_gaps(content, owner=owner)
+
+        if covered:
+            log.info('Dropped %s gap(s) the profile already covers: %s', len(covered), ', '.join(covered))
+
         # Re-derived rather than carried out of the state as dictionaries: the
         # findings on the resume have to be the real objects, and this is one
         # cheap deterministic pass over content that is already in memory.

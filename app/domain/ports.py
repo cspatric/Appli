@@ -279,6 +279,15 @@ class FidelityChecker(Protocol):
     def check(self, content: ResumeContent, owner: str | None = None) -> list[FidelityFinding]:
         """What the resume claims that this account's profile does not support."""
 
+    def drop_covered_gaps(self, content: ResumeContent, owner: str | None = None) -> list[str]:
+        """Take out of ``content.gaps`` whatever the profile already names.
+
+        The other direction of the same comparison: ``check`` catches a page
+        claiming what the profile cannot support, and this catches a page
+        telling somebody to go and learn a thing their profile says they have.
+        Mutates the content and returns what it removed.
+        """
+
 
 @runtime_checkable
 class DocumentRenderer(Protocol):

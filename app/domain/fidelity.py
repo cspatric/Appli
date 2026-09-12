@@ -145,6 +145,21 @@ class _ProfileIndex:
             if normalise(part)
         }
 
+        # Everything the profile names anywhere, which is a wider question than
+        # "is it in the skills list". A person who tagged a project with jQuery
+        # and never added it to a family still has jQuery, and a page telling
+        # them to go and learn it is reading their profile worse than they
+        # wrote it.
+        self.named = self.technologies | {
+            normalise(part)
+            for key in ('projects', 'experience')
+            for entry in raw.get(key) or []
+            if isinstance(entry, dict)
+            for value in _translations(entry.get('technologies')) + _translations(entry.get('tags'))
+            for part in re.split(r'[,;]', str(value))
+            if normalise(part)
+        }
+
     @staticmethod
     def _names_with_years(entries: Any) -> dict[str, set[str]]:
         index: dict[str, set[str]] = {}
@@ -190,6 +205,45 @@ class ProfileFidelityChecker:
             *self._check_gaps_are_not_claimed(content),
             *self._check_years(content, bound),
         ]
+
+    def drop_covered_gaps(self, content: ResumeContent, owner: str | None = None) -> list[str]:
+        """Take out of ``content.gaps`` whatever the profile already names.
+
+        A gap is "what the posting asks for and you do not have", and the page
+        offers to put each one on a learning roadmap. So a gap the profile
+        already covers is worse than noise: it tells somebody to go and learn a
+        thing they told us they know, on the same screen where they told us.
+
+        That happened for real, and it is why this is a pass over the answer
+        rather than another sentence in the prompt. The questions asked before
+        a generation write a confirmed skill straight into the profile; the
+        model was given that profile, was asked to leave out what the material
+        covers, and listed jQuery as missing anyway with the freshly written
+        line in front of it. A model can be asked; a set intersection cannot
+        decline.
+
+        Mutates the content, because the caller wants the corrected answer and
+        this class is the only thing holding the profile to correct it against.
+        Returns what it removed, for the log.
+        """
+        if not content.gaps:
+            return []
+
+        index = _ProfileIndex(self._profile.for_owner(owner))
+        kept: list[dict[str, str]] = []
+        dropped: list[str] = []
+
+        for gap in content.gaps:
+            skill = str(gap.get('skill') or '')
+
+            if skill and _matches(skill, index.named):
+                dropped.append(skill)
+            else:
+                kept.append(gap)
+
+        content.gaps = kept
+
+        return dropped
 
     @staticmethod
     def _check_period(field: str, name: str, period: Any, known: set[str]) -> FidelityFinding | None:

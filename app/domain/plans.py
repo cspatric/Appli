@@ -33,15 +33,19 @@ from dataclasses import dataclass
 #:
 #: This is the assumption the catalogue was priced against, and it is now
 #: measurable: `model_calls` stores the tokens of every call and the Billing
-#: dashboard divides. The first measurement came out at **6.6 cents**, against
-#: the 28 assumed here -- the estimate was 4.3x too pessimistic, which means
-#: every margin below is better than it claims rather than worse.
+#: dashboard divides.
 #:
-#: It is deliberately not corrected to 6.6. A price built on the best number
-#: the vendors have ever charged is a price that breaks the first time a model
-#: gets more expensive or a posting comes in three times longer than average,
-#: and the retry cycle can double a generation's cost on its own. The gap is
-#: headroom, and the dashboard is what says whether it is still there.
+#: The first measurement came out at **6.6 cents** and that number was wrong.
+#: The model that writes the resume had no row in `model_prices`, so the view
+#: read the most expensive call in the product as free -- see the note in
+#: `prices.py`. Priced, the same rows say about **23 cents**, against the 28
+#: assumed here. The estimate was close, not four times too pessimistic.
+#:
+#: So the headroom is thin rather than generous, and the two things that eat it
+#: are visible in the same data: the retry cycle, which can double a
+#: generation, and the judge, which is the dearest single call. Worst observed
+#: was 65 cents for one resume. The dashboard is what says whether 28 still
+#: holds; it is not a number to lower on a good week.
 COST_PER_RESUME_CENTS = 28
 
 #: Nobody is given credits for arriving.

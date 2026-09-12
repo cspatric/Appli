@@ -28,6 +28,21 @@ log = logging.getLogger(__name__)
 
 #: model id -> (provider, input $/1M, output $/1M, where the number came from)
 PUBLISHED_RATES: dict[str, tuple[str, float, float, str]] = {
+    # The model that writes the resume, and the one that was missing. Without a
+    # row here every cost view read the most expensive call in the product as
+    # free: `resume_costs` said 0.66 cents a resume when the true figure is
+    # about 23, and the note in `plans.py` reasoned from that number. A model
+    # nobody priced does not show up as a gap on a dashboard, it shows up as a
+    # margin that looks too good.
+    #
+    # The rate is the Sonnet tier's list price and it is the one number here
+    # that has not been read off an invoice -- Bedrock publishes its own and
+    # AWS's pricing page would not answer. Check it against a statement and
+    # correct it with the UPDATE above; the tokens are stored, so the whole
+    # history reprices.
+    'us.anthropic.claude-sonnet-4-5-20250929-v1:0': (
+        'claude', 3.00, 15.00, 'Sonnet tier list price, unconfirmed against the invoice',
+    ),
     'us.anthropic.claude-haiku-4-5-20251001-v1:0': (
         'claude', 1.00, 5.00, 'Bedrock on-demand, Sept 2026',
     ),

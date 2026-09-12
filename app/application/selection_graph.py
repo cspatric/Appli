@@ -90,6 +90,7 @@ from langgraph.graph import END, START, StateGraph
 from opentelemetry import trace
 
 from ..domain.errors import MalformedContent, NotAJobPosting
+from ..domain.experience import claimable_years
 from ..domain.house_style import HOUSE_STYLE
 from ..domain.models import FidelityFinding, ResumeContent
 from ..domain.ports import FidelityChecker, ProfileReader, UsageLedger
@@ -522,10 +523,20 @@ text when it is refused.
         """
         notes = state.get('notes')
         profile = self._profile.for_owner(state.get('owner'))
+        # Worked out here rather than asked for. A model given dates and a
+        # sentence that wants a number produces a number either way: with
+        # nothing stated and entries reaching back to 2024 it wrote "mais de 4
+        # anos" above an experience list starting in 2024.
+        years = claimable_years(
+            profile.header(state['language']), (state.get('material') or {}).get('experience')
+        )
 
         return {
             'material': json.dumps(state.get('material') or {}, ensure_ascii=False, indent=2),
             'stated': self._stated(profile, state['language']),
+            'years': (
+                f'{years}' if years else 'not enough to say, so do not name a number'
+            ),
             'skills': json.dumps(profile.skills(), ensure_ascii=False, indent=2),
             'language': LANGUAGE_NAMES.get(state['language'], 'English'),
             'posting': (
@@ -756,22 +767,20 @@ nothing around it looks like a claim. It is a claim, it is the one an
 interviewer opens with, and a page that survives every other check and
 fails on this line is worse than one that never tried.
 
-HOW MANY YEARS. If the block above, where this person describes themselves, says
-how long they have been working, THAT is the number that goes on the page. It is
-theirs, they know their own history, and it counts work that never became an
-entry in a list of jobs. Work it out from the dates only when they say nothing.
+HOW MANY YEARS: {parts['years']}. That number is worked out for you, from what
+this person says about themselves first and from the dates on their entries only
+when they say nothing. Do not compute your own and do not round it up.
 
-NEVER TAKE THE NUMBER FROM THE POSTING. An advert asking for "more than 1 year
-of experience" is stating its own bar, not this person's history, and a summary
-that opens "with more than one year of experience" because the advert said so
-has copied a requirement onto a candidate. That happened on a real page.
+Where it says not to name a number, do not name one. Say what they do and at
+what level instead. A summary is allowed to open without a span; it is not
+allowed to open with one nobody can back.
 
-Never contradict a span they gave you. The oldest entry in a profile is the
-oldest one somebody chose to type, not the year they started: subtracting from
-it turned four years of work into "two years of experience" on a real page.
-A profile saying four years and a page saying two is an application arguing with
-its own owner, and understating somebody is as wrong as overstating them while
-being far easier to do by accident. Then what they are applying
+NEVER TAKE THE NUMBER FROM THE POSTING either. An advert asking for "more than 1
+year of experience" is stating its own bar, not this person's history, and a
+summary opening "with more than one year of experience" because the advert said
+so has copied a requirement onto a candidate. Both mistakes have happened on
+real pages: one invented four years over an entry list starting last year, the
+other read the advert's bar as a fact about the applicant. Then what they are applying
 to be, and the strongest evidence for it: a scale, a system, a number. Not
 adjectives about character -- "passionate", "detail-oriented", "team player",
 "hard-working" say nothing a reader can check, every candidate writes them, and

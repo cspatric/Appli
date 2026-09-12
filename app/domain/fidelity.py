@@ -34,6 +34,7 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
+from .experience import ROUNDING, claimable_years, stated_years
 from .models import FidelityFinding, ResumeContent
 from .ports import ProfileReader
 
@@ -175,7 +176,11 @@ class ProfileFidelityChecker:
         # unbound profile would let one account's records vouch for another's
         # claims — which is the check saying "backed by the profile" about a
         # profile that is not theirs.
-        index = _ProfileIndex(self._profile.for_owner(owner))
+        # Bound once and passed down. Twice would be two reads of the same
+        # account for one check, and `test_it_binds_before_it_compares` counts
+        # the bindings precisely so that nobody adds a second one by accident.
+        bound = self._profile.for_owner(owner)
+        index = _ProfileIndex(bound)
 
         return [
             *self._check_experience(content, index),
@@ -183,6 +188,7 @@ class ProfileFidelityChecker:
             *self._check_projects(content, index),
             *self._check_skills(content, index),
             *self._check_gaps_are_not_claimed(content),
+            *self._check_years(content, bound),
         ]
 
     @staticmethod
@@ -283,6 +289,51 @@ class ProfileFidelityChecker:
                 ))
 
         return findings
+
+    @staticmethod
+    def _check_years(content: ResumeContent, profile: ProfileReader) -> list[FidelityFinding]:
+        """A summary may not claim more years than anything can back.
+
+        The one number on a resume that nothing else on the page states, which
+        is exactly why a model writes one whether or not it has grounds. On a
+        real page it opened "com mais de 4 anos de experiencia" over an
+        experience list whose oldest entry was March 2024, so the page argued
+        with itself on one sheet and the reader only has to look down.
+
+        A year of rounding is allowed. Two years and some months called three is
+        a person rounding; called four it is a claim, and the entries underneath
+        disprove it.
+
+        Nothing is flagged for being too small. Somebody may describe the part
+        of their career that counts rather than all of it, and it is their page.
+        """
+        claimed = stated_years(content.summary)
+
+        if claimed is None:
+            return []
+
+        allowed = claimable_years(
+            profile.header('en'), (profile.raw() or {}).get('experience')
+        )
+
+        if allowed is None:
+            return [FidelityFinding(
+                field='summary',
+                value=f'{claimed} years',
+                reason='nothing in the profile says how long this person has been working.',
+            )]
+
+        if claimed <= allowed + ROUNDING:
+            return []
+
+        return [FidelityFinding(
+            field='summary',
+            value=f'{claimed} years',
+            reason=(
+                f'the profile supports {allowed}: it neither states a longer span nor '
+                f'carries entries reaching that far back.'
+            ),
+        )]
 
     @staticmethod
     def _check_gaps_are_not_claimed(content: ResumeContent) -> list[FidelityFinding]:

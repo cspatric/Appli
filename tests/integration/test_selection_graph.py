@@ -718,11 +718,48 @@ class TestWhatThePersonSaysAboutThemselves:
 
         assert profile.header('en')['objective'] in reading
 
-    def test_a_span_they_state_wins_over_one_counted_off_the_dates(self, profile):
+    def test_the_span_is_worked_out_and_handed_over(self, profile):
+        """Not asked for. A model given dates and a sentence that wants a number
+        produces one either way: with nothing stated and entries reaching back to
+        2024 it wrote "mais de 4 anos" directly above a list starting in 2024."""
+        from app.domain.experience import stated_years
+
+        page, _ = self.prompts(profile)
+        said = stated_years(profile.header('en')['objective'])
+
+        assert f'HOW MANY YEARS: {said}' in page
+        assert said is not None, 'the fixture is meant to state one'
+
+    def test_and_it_is_theirs_rather_than_the_one_the_entries_show(self, profile):
+        from app.domain.experience import counted_years, stated_years
+
+        said = stated_years(profile.header('en')['objective'])
+        counted = counted_years(profile.material('en').as_dict()['experience'])
         page, _ = self.prompts(profile)
 
-        assert 'THAT is the number that goes on the page' in page
-        assert 'Never contradict a span they gave you' in page
+        assert said != counted, 'the fixture is meant to make the two differ'
+        assert f'HOW MANY YEARS: {said}' in page
+
+    def test_a_profile_with_nothing_to_go_on_is_told_to_name_no_number(self, profile):
+        class Blank:
+            def __getattr__(self, name):
+                return getattr(profile, name)
+
+            def for_owner(self, owner):
+                return self
+
+            def header(self, language):
+                return {'title': 'Software Engineer'}
+
+            def material(self, language):
+                from app.domain.models import ProfileMaterial
+
+                return ProfileMaterial()
+
+        chain = ScriptedChain(payload())
+        GraphContentSelector(Blank(), chain, ScriptedChecker([])).select('posting', 'en')
+
+        assert 'do not name a number' in chain.pages[0]
 
     def test_contact_details_are_not_sent_to_a_model(self, profile):
         """The template prints them straight from the profile. Nothing about

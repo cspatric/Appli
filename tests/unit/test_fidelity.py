@@ -203,3 +203,54 @@ class TestThePageMayNotClaimWhatTheAnswerCallsMissing:
 
     def test_no_gaps_means_nothing_to_contradict(self, checker):
         assert self.contradictions(checker.check(self.claiming(gaps=[]))) == []
+
+
+class TestASummaryMayNotClaimYearsNothingBacks:
+    """The number a page opens with, checked against what can back it.
+
+    Production wrote "com mais de 4 anos de experiencia" for a profile stating
+    no span and carrying no entry older than March 2024, and printed it directly
+    above that experience list. Nothing in the checks above looks at prose
+    numbers, so it went out clean.
+    """
+
+    def summary(self, text: str) -> ResumeContent:
+        return ResumeContent(summary=text)
+
+    def years(self, found):
+        return [one for one in found if one.field == 'summary' and 'years' in one.value]
+
+    def test_a_span_the_profile_cannot_back_is_a_finding(self, checker):
+        found = self.years(checker.check(self.summary('Engenheiro com 40 anos de experiencia')))
+
+        assert len(found) == 1
+        assert 'the profile supports' in found[0].reason
+
+    def test_a_span_it_can_is_not(self, checker, profile_path):
+        from app.domain.experience import claimable_years
+        from app.infrastructure.profile.yaml_profile import YamlProfile
+
+        profile = YamlProfile(profile_path)
+        allowed = claimable_years(profile.header('en'), profile.raw().get('experience'))
+
+        assert self.years(checker.check(self.summary(f'Engineer with {allowed} years'))) == []
+
+    def test_a_year_of_rounding_is_allowed(self, checker, profile_path):
+        """Two years and some months called three is a person rounding. Called
+        four it is a claim, and the dates underneath disprove it."""
+        from app.domain.experience import ROUNDING, claimable_years
+        from app.infrastructure.profile.yaml_profile import YamlProfile
+
+        profile = YamlProfile(profile_path)
+        allowed = claimable_years(profile.header('en'), profile.raw().get('experience'))
+
+        assert self.years(checker.check(self.summary(f'{allowed + ROUNDING} years'))) == []
+        assert self.years(checker.check(self.summary(f'{allowed + ROUNDING + 1} years')))
+
+    def test_naming_no_span_is_never_a_finding(self, checker):
+        assert self.years(checker.check(self.summary('Engenheiro de software backend'))) == []
+
+    def test_and_claiming_less_is_not_either(self, checker):
+        # Somebody may describe the part of their career that counts. It is
+        # their page and a resume is allowed to be modest.
+        assert self.years(checker.check(self.summary('Um ano em pagamentos'))) == []

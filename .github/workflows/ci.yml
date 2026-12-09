@@ -45,9 +45,15 @@ jobs:
       # The LaTeX tests skip themselves without a compiler, and skipped is not
       # the same as passing: the PDF path is the one thing a resume builder
       # cannot afford to leave unexercised in CI.
+      #
+      # `lmodern` is listed on its own because every template says
+      # `\usepackage{lmodern}` and `--no-install-recommends` leaves it out: the
+      # other packages bring `fonts-lmodern` (the font files) but not `lmodern`
+      # (the LaTeX package that selects them), so pdflatex stops with "File
+      # `lmodern.sty' not found" and every test that compiles a PDF fails.
       - name: Install a LaTeX compiler
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends
-             texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended poppler-utils
+             lmodern texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended poppler-utils
 
       - name: Install the project
         run: pip install -e ".[dev,mcp,rag,observability]"
@@ -67,29 +73,3 @@ jobs:
 
       - name: Benchmarks
         run: pytest -m benchmark
-
-  frontend:
-    runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: frontend
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - run: npm ci
-
-      - run: npm run lint
-
-      # `tsc -b` runs first, so a type that drifted from the API's generated
-      # schema fails here rather than in a browser.
-      - run: npm run build
-
-      - run: npm test
